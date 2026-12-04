@@ -9,7 +9,6 @@ import { MarketService } from '../../core/services/market.service';
 import {
   RiskBadgeComponent,
   SignalBadgeComponent,
-  SourceBadgeComponent,
   TrendBiasBadgeComponent,
 } from '../../shared/components/signal-badge.component';
 
@@ -18,7 +17,7 @@ import {
   standalone: true,
   imports: [
     CommonModule, FormsModule, MatIconModule,
-    SignalBadgeComponent, RiskBadgeComponent, SourceBadgeComponent, TrendBiasBadgeComponent,
+    SignalBadgeComponent, RiskBadgeComponent, TrendBiasBadgeComponent,
     SignalBreakdownComponent,
   ],
   template: `
@@ -64,7 +63,6 @@ import {
                 <span class="rounded-full border border-violet-500/30 bg-violet-500/10 px-2.5 py-1 text-[11px] font-semibold text-violet-200" [title]="detail()!.signal_breakdown.horizon_detail">{{ detail()!.signal_breakdown.horizon_label }}</span>
             <app-trend-bias-badge [bias]="detail()!.trend_bias" />
             <app-risk-badge [level]="detail()!.risk_level" />
-            <app-source-badge [source]="detail()!.data_source" />
           </div>
           <div class="text-2xl font-bold text-white tabular-nums">
             \${{ detail()!.price | number:'1.2-2' }}

@@ -8,7 +8,6 @@ import { IntradayTrendChartComponent, SparklineSvgComponent } from '../../shared
 import {
   RiskBadgeComponent,
   SignalBadgeComponent,
-  SourceBadgeComponent,
 } from '../../shared/components/signal-badge.component';
 
 @Component({
@@ -21,22 +20,22 @@ import {
     IntradayTrendChartComponent,
     SignalBadgeComponent,
     RiskBadgeComponent,
-    SourceBadgeComponent,
   ],
   template: `
     @if (loading()) {
-      <div class="rounded-2xl border border-slate-800 bg-[#0d1526] p-12 text-center text-sm text-slate-400">
-        Loading market overview from PostgreSQL...
+      <div class="flex min-h-64 flex-col items-center justify-center gap-3 rounded-2xl border border-slate-800 bg-[#0d1526]" role="status" aria-live="polite">
+        <span class="h-10 w-10 animate-spin rounded-full border-4 border-slate-700 border-t-blue-400" aria-hidden="true"></span>
+        <span class="sr-only">Loading dashboard data...</span>
+      </div>
+    } @else if (loadError()) {
+      <div class="rounded-2xl border border-rose-500/35 bg-rose-500/10 p-8 text-center text-sm text-rose-200" role="alert">
+        {{ loadError() }}
       </div>
     } @else if (overview()) {
       <div class="space-y-6">
         <!-- Welcome Header -->
         <div class="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
           <div>
-            <div class="inline-flex items-center gap-2 rounded-full border border-blue-500/30 bg-blue-500/10 px-3 py-1 text-xs font-medium text-blue-300 mb-2">
-              <mat-icon class="!text-sm !w-4 !h-4">auto_awesome</mat-icon>
-              Reference Date: {{ overview()!.reference_today }} · Historical DB Cutoff: {{ overview()!.historical_cutoff }} · {{ overview()!.provider_label }}
-            </div>
             <h1 class="text-2xl sm:text-3xl font-bold tracking-tight text-white">
               Market Dashboard
             </h1>
@@ -123,7 +122,7 @@ import {
                   <div>
                     <h2 class="text-base font-semibold text-white">Portfolio Summary</h2>
                     <p class="text-xs text-slate-400">
-                      Your private PostgreSQL holdings ({{ portfolio()?.holdings_count ?? 0 }})
+                      Your holdings ({{ portfolio()?.holdings_count ?? 0 }})
                     </p>
                   </div>
                 </div>
@@ -229,7 +228,7 @@ import {
                 <div>
                   <h2 class="text-base font-semibold text-white">Your Watchlist</h2>
                   <p class="text-xs text-slate-400">
-                    Stocks you are only watching - no money in, no profit/loss · {{ watchlist().length }} / {{ MAX_WATCHLIST }} · Saved per user in PostgreSQL · Click to analyze
+                    Stocks you are only watching - no money in, no profit/loss · {{ watchlist().length }} / {{ MAX_WATCHLIST }} · Click to analyze
                   </p>
                 </div>
               </div>
@@ -273,6 +272,10 @@ import {
                     </button>
                   }
                 </div>
+              </div>
+            } @else {
+              <div class="rounded-2xl border border-rose-500/35 bg-rose-500/10 p-8 text-center text-sm text-rose-200" role="alert">
+                Dashboard data is unavailable. Please refresh and try again.
               </div>
             }
 
@@ -408,7 +411,7 @@ import {
                   Buy, Sell, Hold &amp; Watch Signals
                 </h2>
                 <p class="text-xs text-slate-400">
-                  Computed in Python from stored PostgreSQL prices · Click to filter · Showing up to 6 tickers here — the full list is in Stock Analysis
+                  Signals based on available market data · Click to filter · Showing up to 6 tickers here — the full list is in Stock Analysis
                   <br />All ratings: medium-to-long-term view (3-6 months, up to 12 months) - no short-term/day-trading recommendations. Ratings are a 7-factor composite over 20-200 days - a single day's move, however large, does not by itself change a rating. Educational only - not financial advice. See a stock's analysis for the full disclaimer.
                 </p>
               </div>
@@ -467,7 +470,6 @@ import {
                   <div class="mt-3 flex flex-wrap items-center justify-between gap-2">
                     <div class="flex flex-wrap items-center gap-2">
                       <app-risk-badge [level]="stock.risk_level" />
-                      <app-source-badge [source]="stock.data_source" />
                     </div>
                     <div class="flex items-center gap-2">
                       <button
@@ -501,6 +503,7 @@ export class DashboardPageComponent implements OnInit {
   readonly Math = Math;
 
   readonly loading = signal(true);
+  readonly loadError = signal<string | null>(null);
   readonly addingWatch = signal(false);
   readonly activeSignal = signal<SignalType | 'ALL'>('ALL');
 
@@ -590,11 +593,16 @@ export class DashboardPageComponent implements OnInit {
   async ngOnInit(): Promise<void> {
     this.loading.set(true);
     try {
-      await Promise.all([
+      const results = await Promise.allSettled([
         this.market.loadOverview(),
         this.market.loadPortfolio(),
         this.market.loadWatchlist(),
       ]);
+      if (results.some((result) => result.status === 'rejected')) {
+        this.loadError.set('Unable to load dashboard data. Please refresh and try again.');
+      } else {
+        this.loadError.set(null);
+      }
     } finally {
       this.loading.set(false);
     }

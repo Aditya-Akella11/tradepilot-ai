@@ -14,7 +14,6 @@ import {
 import {
   RiskBadgeComponent,
   SignalBadgeComponent,
-  SourceBadgeComponent,
 } from '../../shared/components/signal-badge.component';
 import { SignalBreakdownComponent } from '../../shared/components/signal-breakdown.component';
 
@@ -29,7 +28,6 @@ import { SignalBreakdownComponent } from '../../shared/components/signal-breakdo
     IndicatorLightweightChartComponent,
     SignalBadgeComponent,
     RiskBadgeComponent,
-    SourceBadgeComponent,
     SignalBreakdownComponent,
   ],
   template: `
@@ -146,7 +144,6 @@ import { SignalBreakdownComponent } from '../../shared/components/signal-breakdo
                 <app-signal-badge [signal]="detail()!.signal" size="md" />
                 <span class="rounded-full border border-violet-500/30 bg-violet-500/10 px-2.5 py-1 text-[11px] font-semibold text-violet-200" [title]="detail()!.signal_breakdown.horizon_detail">{{ detail()!.signal_breakdown.horizon_label }}</span>
                 <app-risk-badge [level]="detail()!.risk_level" />
-                <app-source-badge [source]="detail()!.data_source" />
               </div>
               <p class="mt-1.5 text-xs text-slate-400">
                 {{ detail()!.sector }} · Market Cap {{ detail()!.market_cap }} · P/E {{ detail()!.pe_ratio }} · Dividend {{ detail()!.dividend_yield }} · Latest Bar: {{ detail()!.latest_bar_date }}
@@ -286,7 +283,7 @@ import { SignalBreakdownComponent } from '../../shared/components/signal-breakdo
           <div class="grid grid-cols-1 gap-4 border-t border-slate-800/80 pt-4 lg:grid-cols-12">
             <div class="lg:col-span-7">
               <div class="text-xs font-semibold text-slate-300 mb-2.5">
-                Historical Price Performance (stored in PostgreSQL)
+                Historical Price Performance
               </div>
               <div class="grid grid-cols-2 sm:grid-cols-5 gap-2">
                 @for (stat of perfStats(); track stat.label) {

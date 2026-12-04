@@ -121,6 +121,13 @@ def test_allowed_domains(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def pin_reference_today_for_tests(monkeypatch):
+    from app.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "reference_today", date(2026, 12, 1))
+
+
+@pytest.fixture(autouse=True)
 def fake_adapter(monkeypatch):
     FakeAdapter.bars_calls = 0
     FakeAdapter.profile_calls = 0

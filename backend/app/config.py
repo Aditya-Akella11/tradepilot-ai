@@ -1,6 +1,12 @@
-from datetime import date
+from datetime import date, datetime
 from functools import lru_cache
+from zoneinfo import ZoneInfo
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def _today_in_new_york() -> date:
+    return datetime.now(ZoneInfo("America/New_York")).date()
 
 
 class Settings(BaseSettings):
@@ -46,7 +52,7 @@ class Settings(BaseSettings):
     admin_domain: str = ""
 
     # The trading day the app treats as "today" for the database-first rule.
-    reference_today: date = date(2026, 12, 1)
+    reference_today: date = Field(default_factory=_today_in_new_york)
     # Earliest date real historical bars are fetched for (from Tiingo).
     history_start_date: date = date(2023, 1, 1)
 

@@ -1,7 +1,6 @@
 import { CommonModule } from '@angular/common';
 import { Component, Input } from '@angular/core';
 import {
-  DataSourceBadge,
   RiskLevel,
   SignalType,
   TrendBias,
@@ -92,42 +91,3 @@ export class RiskBadgeComponent {
   }
 }
 
-@Component({
-  selector: 'app-source-badge',
-  standalone: true,
-  template: `
-    <span [class]="classes" [title]="tooltip">
-      <span [class]="dotClass"></span>
-      {{ label }}
-    </span>
-  `,
-})
-export class SourceBadgeComponent {
-  @Input({ required: true }) source!: DataSourceBadge;
-
-  get label(): string {
-    return this.source === 'fetched_live_and_saved'
-      ? 'Fetched live & saved'
-      : 'From database';
-  }
-
-  get tooltip(): string {
-    return this.source === 'fetched_live_and_saved'
-      ? 'Missing completed daily bar(s) were fetched from the live providers, saved to PostgreSQL, and logged.'
-      : 'All historical & current bars served directly from PostgreSQL without calling any external API.';
-  }
-
-  get classes(): string {
-    const style =
-      this.source === 'fetched_live_and_saved'
-        ? 'border-emerald-500/35 bg-emerald-500/12 text-emerald-300'
-        : 'border-blue-500/35 bg-blue-500/12 text-blue-300';
-    return `inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${style}`;
-  }
-
-  get dotClass(): string {
-    return this.source === 'fetched_live_and_saved'
-      ? 'h-1.5 w-1.5 rounded-full bg-emerald-400'
-      : 'h-1.5 w-1.5 rounded-full bg-blue-400';
-  }
-}

@@ -1,6 +1,7 @@
 import { HttpClient } from '@angular/common/http';
 import { Injectable, inject, signal } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
+import { environment } from '../../../environments/environment';
 import {
   ApiFetchLog,
   AssistantAskResponse,
@@ -31,7 +32,7 @@ export class MarketService {
 
   async loadOverview(): Promise<MarketOverview> {
     const data = await firstValueFrom(
-      this.http.get<MarketOverview>('/api/market/overview')
+      this.http.get<MarketOverview>(`${environment.apiUrl}/api/market/overview`)
     );
     this.overview.set(data);
     return data;
@@ -39,7 +40,7 @@ export class MarketService {
 
   async searchStocks(query = ''): Promise<StockSummary[]> {
     return firstValueFrom(
-      this.http.get<StockSummary[]>('/api/market/stocks', {
+      this.http.get<StockSummary[]>(`${environment.apiUrl}/api/market/stocks`, {
         params: query ? { q: query } : {},
       })
     );
@@ -48,7 +49,7 @@ export class MarketService {
   async getStockDetail(ticker: string): Promise<StockDetail> {
     const clean = ticker.trim().toUpperCase();
     const detail = await firstValueFrom(
-      this.http.get<StockDetail>(`/api/market/stocks/${encodeURIComponent(clean)}`)
+      this.http.get<StockDetail>(`${environment.apiUrl}/api/market/stocks/${encodeURIComponent(clean)}`)
     );
     this.selectedTicker.set(detail.ticker);
     return detail;
@@ -57,7 +58,7 @@ export class MarketService {
   async askAssistant(ticker: string, question: string): Promise<AssistantAskResponse> {
     return firstValueFrom(
       this.http.post<AssistantAskResponse>(
-        `/api/market/stocks/${encodeURIComponent(ticker.toUpperCase())}/assistant-ask`,
+        `${environment.apiUrl}/api/market/stocks/${encodeURIComponent(ticker.toUpperCase())}/assistant-ask`,
         { question }
       )
     );
@@ -66,20 +67,22 @@ export class MarketService {
   async getIntraday(ticker: string): Promise<IntradayResponse> {
     return firstValueFrom(
       this.http.get<IntradayResponse>(
-        `/api/market/stocks/${encodeURIComponent(ticker.toUpperCase())}/intraday`
+        `${environment.apiUrl}/api/market/stocks/${encodeURIComponent(ticker.toUpperCase())}/intraday`
       )
     );
   }
 
   async loadNews(): Promise<MarketNewsBundle> {
-    return firstValueFrom(this.http.get<MarketNewsBundle>('/api/market/news'));
+    return firstValueFrom(
+      this.http.get<MarketNewsBundle>(`${environment.apiUrl}/api/market/news`)
+    );
   }
 
   // ---------- Watchlist (strictly per authenticated user) ----------
 
   async loadWatchlist(): Promise<WatchlistItem[]> {
     const items = await firstValueFrom(
-      this.http.get<WatchlistItem[]>('/api/watchlist')
+      this.http.get<WatchlistItem[]>(`${environment.apiUrl}/api/watchlist`)
     );
     this.watchlist.set(items);
     return items;
@@ -96,7 +99,7 @@ export class MarketService {
     }
     try {
       await firstValueFrom(
-        this.http.post<WatchlistItem>('/api/watchlist', {
+        this.http.post<WatchlistItem>(`${environment.apiUrl}/api/watchlist`, {
           ticker: ticker.toUpperCase(),
         })
       );
@@ -111,7 +114,7 @@ export class MarketService {
   async removeFromWatchlist(ticker: string): Promise<void> {
     this.watchlistError.set(null);
     await firstValueFrom(
-      this.http.delete(`/api/watchlist/${encodeURIComponent(ticker.toUpperCase())}`)
+      this.http.delete(`${environment.apiUrl}/api/watchlist/${encodeURIComponent(ticker.toUpperCase())}`)
     );
     await this.loadWatchlist();
   }
@@ -120,7 +123,7 @@ export class MarketService {
 
   async loadPortfolio(): Promise<PortfolioSummary> {
     const summary = await firstValueFrom(
-      this.http.get<PortfolioSummary>('/api/portfolio')
+      this.http.get<PortfolioSummary>(`${environment.apiUrl}/api/portfolio`)
     );
     this.portfolio.set(summary);
     return summary;
@@ -134,7 +137,7 @@ export class MarketService {
     notes?: string;
   }): Promise<PortfolioSummary> {
     const summary = await firstValueFrom(
-      this.http.post<PortfolioSummary>('/api/portfolio', payload)
+      this.http.post<PortfolioSummary>(`${environment.apiUrl}/api/portfolio`, payload)
     );
     this.portfolio.set(summary);
     return summary;
@@ -145,7 +148,7 @@ export class MarketService {
     payload: { shares: number; purchase_price: number; notes?: string }
   ): Promise<PortfolioSummary> {
     const summary = await firstValueFrom(
-      this.http.patch<PortfolioSummary>(`/api/portfolio/${id}`, payload)
+      this.http.patch<PortfolioSummary>(`${environment.apiUrl}/api/portfolio/${id}`, payload)
     );
     this.portfolio.set(summary);
     return summary;
@@ -153,7 +156,7 @@ export class MarketService {
 
   async deleteHolding(id: number): Promise<PortfolioSummary> {
     const summary = await firstValueFrom(
-      this.http.delete<PortfolioSummary>(`/api/portfolio/${id}`)
+      this.http.delete<PortfolioSummary>(`${environment.apiUrl}/api/portfolio/${id}`)
     );
     this.portfolio.set(summary);
     return summary;
@@ -163,7 +166,7 @@ export class MarketService {
 
   async simulate(ticker: string, date: string): Promise<SimulatorResult> {
     return firstValueFrom(
-      this.http.get<SimulatorResult>('/api/simulator/stock', {
+      this.http.get<SimulatorResult>(`${environment.apiUrl}/api/simulator/stock`, {
         params: { ticker: ticker.trim().toUpperCase(), date },
       })
     );
@@ -173,13 +176,13 @@ export class MarketService {
 
   async adminGetDomains(): Promise<DomainAvailability[]> {
     return firstValueFrom(
-      this.http.get<DomainAvailability[]>('/api/admin/domains')
+      this.http.get<DomainAvailability[]>(`${environment.apiUrl}/api/admin/domains`)
     );
   }
 
   async adminGetFetchLogs(): Promise<ApiFetchLog[]> {
     return firstValueFrom(
-      this.http.get<ApiFetchLog[]>('/api/admin/fetch-logs')
+      this.http.get<ApiFetchLog[]>(`${environment.apiUrl}/api/admin/fetch-logs`)
     );
   }
 }

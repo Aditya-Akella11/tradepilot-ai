@@ -15,7 +15,7 @@ import { MarketService } from '../../core/services/market.service';
       <div>
         <h1 class="text-2xl sm:text-3xl font-bold tracking-tight text-white">My Portfolio</h1>
         <p class="mt-1 text-sm text-slate-400">
-          Your holdings are saved to your account only. Current prices come from the latest daily bars stored in PostgreSQL.
+          Your holdings are private to your account. Current prices use the latest available daily data.
         </p>
       </div>
 
