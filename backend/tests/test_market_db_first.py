@@ -67,6 +67,24 @@ def test_stock_catalog_does_not_fetch_missing_bars(client, fake_adapter):
     assert fake_adapter.bars_calls == calls_before
 
 
+def test_searching_exact_unseeded_ticker_does_not_onboard_or_fetch_history(
+    client, db_session_factory, fake_adapter
+):
+    _signup(client)
+    calls_before = fake_adapter.bars_calls
+
+    res = client.get("/api/market/stocks?q=SHOP")
+
+    assert res.status_code == 200
+    assert res.json() == []
+    assert fake_adapter.bars_calls == calls_before
+    with db_session_factory() as db:
+        assert db.scalar(select(StockProfile).where(StockProfile.ticker == "SHOP")) is None
+        assert db.scalar(
+            select(func.count(PriceBarDaily.id)).where(PriceBarDaily.ticker == "SHOP")
+        ) == 0
+
+
 def test_market_overview_does_not_fetch_missing_bars(client, fake_adapter):
     _signup(client)
     calls_before = fake_adapter.bars_calls

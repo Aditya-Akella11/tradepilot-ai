@@ -16,6 +16,10 @@
 
 - The seed ticker universe now includes the S&P 500 component symbols alongside
   the Dow 30, Nasdaq-100, and original TradePilot tickers.
+- Stock search reuses cached summaries, shows available stock basics while
+  details load, and caches recently viewed details to avoid repeat requests.
+- The app shows a full-screen spinner while the session is initialized, avoiding
+  an empty first screen.
 - Stock catalogs and market overviews use stored prices without refreshing
   every ticker during page load.
 - Opening an individual ticker retrieves only that ticker's missing market

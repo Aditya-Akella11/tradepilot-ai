@@ -19,10 +19,22 @@ import {
 export const MAX_WATCHLIST = 10;
 export const WATCHLIST_FULL_MESSAGE =
   'Watchlist is full - you can watch at most 10 stocks. Remove one to add another.';
+const STOCK_RESPONSE_CACHE_TTL_MS = 3 * 60 * 1000;
 
 @Injectable({ providedIn: 'root' })
 export class MarketService {
   private readonly http = inject(HttpClient);
+
+  private stockCatalogCache: {
+    data: StockSummary[];
+    expiresAt: number;
+  } | null = null;
+  private stockCatalogRequest: Promise<StockSummary[]> | null = null;
+  private readonly stockDetailCache = new Map<
+    string,
+    { data: StockDetail; expiresAt: number }
+  >();
+  private readonly stockDetailRequests = new Map<string, Promise<StockDetail>>();
 
   readonly overview = signal<MarketOverview | null>(null);
   readonly portfolio = signal<PortfolioSummary | null>(null);
@@ -39,20 +51,84 @@ export class MarketService {
   }
 
   async searchStocks(query = ''): Promise<StockSummary[]> {
+    const normalizedQuery = query.trim();
+    if (!normalizedQuery) {
+      if (this.stockCatalogCache && this.stockCatalogCache.expiresAt > Date.now()) {
+        return this.stockCatalogCache.data;
+      }
+      if (this.stockCatalogRequest) {
+        return this.stockCatalogRequest;
+      }
+      const request = firstValueFrom(
+        this.http.get<StockSummary[]>(`${environment.apiUrl}/api/market/stocks`)
+      )
+        .then((data) => {
+          this.stockCatalogCache = {
+            data,
+            expiresAt: Date.now() + STOCK_RESPONSE_CACHE_TTL_MS,
+          };
+          return data;
+        })
+        .finally(() => {
+          this.stockCatalogRequest = null;
+        });
+      this.stockCatalogRequest = request;
+      return request;
+    }
+
     return firstValueFrom(
       this.http.get<StockSummary[]>(`${environment.apiUrl}/api/market/stocks`, {
-        params: query ? { q: query } : {},
+        params: { q: normalizedQuery },
       })
     );
   }
 
   async getStockDetail(ticker: string): Promise<StockDetail> {
     const clean = ticker.trim().toUpperCase();
-    const detail = await firstValueFrom(
+    const cached = this.stockDetailCache.get(clean);
+    if (cached && cached.expiresAt > Date.now()) {
+      this.selectedTicker.set(cached.data.ticker);
+      return cached.data;
+    }
+    if (cached) {
+      this.stockDetailCache.delete(clean);
+    }
+    const inFlight = this.stockDetailRequests.get(clean);
+    if (inFlight) {
+      return inFlight;
+    }
+
+    const request = firstValueFrom(
       this.http.get<StockDetail>(`${environment.apiUrl}/api/market/stocks/${encodeURIComponent(clean)}`)
-    );
-    this.selectedTicker.set(detail.ticker);
-    return detail;
+    )
+      .then((detail) => {
+        this.selectedTicker.set(detail.ticker);
+        this.stockDetailCache.set(clean, {
+          data: detail,
+          expiresAt: Date.now() + STOCK_RESPONSE_CACHE_TTL_MS,
+        });
+        if (this.stockCatalogCache) {
+          const index = this.stockCatalogCache.data.findIndex(
+            (stock) => stock.ticker === clean
+          );
+          const data = [...this.stockCatalogCache.data];
+          if (index >= 0) {
+            data[index] = detail;
+          } else {
+            data.push(detail);
+          }
+          this.stockCatalogCache = {
+            data,
+            expiresAt: Date.now() + STOCK_RESPONSE_CACHE_TTL_MS,
+          };
+        }
+        return detail;
+      })
+      .finally(() => {
+        this.stockDetailRequests.delete(clean);
+      });
+    this.stockDetailRequests.set(clean, request);
+    return request;
   }
 
   async askAssistant(ticker: string, question: string): Promise<AssistantAskResponse> {

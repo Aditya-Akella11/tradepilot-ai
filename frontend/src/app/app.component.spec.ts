@@ -16,4 +16,13 @@ describe('AppComponent', () => {
     const fixture = TestBed.createComponent(AppComponent);
     expect(fixture.componentInstance).toBeTruthy();
   });
+
+  it('shows a blocking spinner while the session is being initialized', () => {
+    const fixture = TestBed.createComponent(AppComponent);
+    fixture.detectChanges();
+
+    const loadingStatus = fixture.nativeElement.querySelector('[role="status"]');
+    expect(loadingStatus).not.toBeNull();
+    expect(loadingStatus.textContent).toContain('Loading your session...');
+  });
 });

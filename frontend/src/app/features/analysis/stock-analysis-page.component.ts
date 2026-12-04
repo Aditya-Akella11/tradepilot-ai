@@ -127,10 +127,37 @@ import { SignalBreakdownComponent } from '../../shared/components/signal-breakdo
       </div>
 
       @if (loading()) {
-        <div class="rounded-2xl border border-slate-800 bg-[#0d1526] p-12 text-center text-sm text-slate-400">
-          Loading stock data &amp; computing technical indicators...
-          <div class="mt-1 text-xs text-slate-500">Loading this ticker for the first time - fetching and storing its history...</div>
-        </div>
+        @if (loadingSummary(); as summary) {
+          <section class="rounded-2xl border border-slate-800 bg-[#0d1526] p-5" role="status" aria-live="polite">
+            <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <div class="flex flex-wrap items-center gap-2.5">
+                  <span class="rounded-lg border border-blue-500/30 bg-blue-500/10 px-2.5 py-1 font-mono text-sm font-bold text-blue-300">
+                    {{ summary.ticker }}
+                  </span>
+                  <h2 class="text-xl font-bold text-white">{{ summary.name }}</h2>
+                  <app-signal-badge [signal]="summary.signal" size="md" />
+                  <app-risk-badge [level]="summary.risk_level" />
+                </div>
+                <p class="mt-1.5 text-xs text-slate-400">
+                  {{ summary.sector }} · Latest stored price:
+                  \${{ summary.price | number:'1.2-2' }}
+                  ({{ summary.change_percent >= 0 ? '▲ +' : '▼ ' }}{{ summary.change_percent | number:'1.2-2' }}%)
+                </p>
+                <p class="mt-2 text-sm text-slate-300">{{ summary.beginner_one_liner }}</p>
+              </div>
+              <div class="flex shrink-0 items-center gap-3 text-sm text-slate-400">
+                <span class="h-8 w-8 animate-spin rounded-full border-4 border-slate-700 border-t-blue-400" aria-hidden="true"></span>
+                <span>Loading full history and indicators...</span>
+              </div>
+            </div>
+          </section>
+        } @else {
+          <div class="flex min-h-40 items-center justify-center gap-3 rounded-2xl border border-slate-800 bg-[#0d1526] text-sm text-slate-400" role="status" aria-live="polite">
+            <span class="h-8 w-8 animate-spin rounded-full border-4 border-slate-700 border-t-blue-400" aria-hidden="true"></span>
+            <span>Loading {{ loadingTicker() }} stock details...</span>
+          </div>
+        }
       } @else if (detail()) {
         <!-- Stock Summary + Price Chart -->
         <section class="rounded-2xl border border-slate-800/90 bg-[#0d1526] p-5 space-y-5" [ngClass]="detail()!.signal === 'BUY' ? 'border-emerald-500/40' : detail()!.signal === 'SELL' ? 'border-rose-500/40' : detail()!.signal === 'WATCH' ? 'border-amber-500/40' : 'border-blue-500/40'">
@@ -546,6 +573,7 @@ export class StockAnalysisPageComponent implements OnInit {
   readonly allStocks = signal<StockSummary[]>([]);
   readonly detail = signal<StockDetail | null>(null);
   readonly loading = signal(true);
+  readonly loadingTicker = signal('AAPL');
   readonly notFoundMsg = signal<string | null>(null);
 
   readonly timeframe = signal<Timeframe>('6M');
@@ -628,6 +656,10 @@ export class StockAnalysisPageComponent implements OnInit {
     );
   });
 
+  readonly loadingSummary = computed(() =>
+    this.allStocks().find((stock) => stock.ticker === this.loadingTicker()) ?? null
+  );
+
   readonly inWatchlist = computed(() => {
     const t = this.detail()?.ticker;
     return t ? this.market.watchlist().some((w) => w.ticker === t) : false;
@@ -675,12 +707,15 @@ export class StockAnalysisPageComponent implements OnInit {
   }
 
   async loadStock(ticker: string): Promise<void> {
+    const normalizedTicker = ticker.trim().toUpperCase();
+    this.loadingTicker.set(normalizedTicker);
     this.intradayPoints.set(null);
     this.intradayNote.set(null);
+    this.detail.set(null);
     this.loading.set(true);
     this.notFoundMsg.set(null);
     try {
-      const data = await this.market.getStockDetail(ticker);
+      const data = await this.market.getStockDetail(normalizedTicker);
       this.detail.set(data);
     } catch {
       this.notFoundMsg.set(

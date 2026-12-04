@@ -51,16 +51,6 @@ def search_stocks(
             or needle in p.sector.lower()
         ]
 
-    if needle and not profiles:
-        # Dynamic onboarding: an exact, valid ticker that is not in the
-        # database yet is validated and onboarded by get_stock_detail.
-        from app.services.market_service import get_stock_detail, is_valid_ticker_format
-        if is_valid_ticker_format(needle):
-            detail = get_stock_detail(db, needle)
-            if detail is not None:
-                return [StockSummaryOut(**detail.model_dump(exclude={"ai_summary", "key_bullish_points", "risk_warnings", "opportunities", "history", "indicators"}))]
-        return []
-
     results: list[StockSummaryOut] = []
     for p in profiles:
         summary = build_stock_summary(db, p)
