@@ -51,7 +51,8 @@ import { SignalBreakdownComponent } from '../../shared/components/signal-breakdo
               </mat-icon>
               <input
                 type="text"
-                [(ngModel)]="searchQuery"
+                [ngModel]="searchQuery()"
+                (ngModelChange)="searchQuery.set($event)"
                 name="tickerSearch"
                 (focus)="searchFocused.set(true)"
                 (blur)="closeSearchSoon()"
@@ -642,10 +643,10 @@ export class StockAnalysisPageComponent implements OnInit {
     }
   }
 
-  searchQuery = '';
+  readonly searchQuery = signal('');
 
   readonly searchMatches = computed(() => {
-    const q = this.searchQuery.trim().toLowerCase();
+    const q = this.searchQuery().trim().toLowerCase();
     const list = this.allStocks();
     if (!q) return list;
     return list.filter(
@@ -695,15 +696,17 @@ export class StockAnalysisPageComponent implements OnInit {
   });
 
   async ngOnInit(): Promise<void> {
-    const list = await this.market.searchStocks('');
-    this.allStocks.set(list);
-    await this.market.loadWatchlist();
-
-    this.route.paramMap.subscribe(async (params) => {
+    this.route.paramMap.subscribe((params) => {
       const ticker =
         params.get('ticker')?.toUpperCase() || this.market.selectedTicker() || 'AAPL';
-      await this.loadStock(ticker);
+      void this.loadStock(ticker);
     });
+
+    const stocksRequest = this.market.searchStocks('').then((list) => {
+      this.allStocks.set(list);
+    });
+    const watchlistRequest = this.market.loadWatchlist();
+    await Promise.all([stocksRequest, watchlistRequest]);
   }
 
   async loadStock(ticker: string): Promise<void> {
@@ -727,13 +730,13 @@ export class StockAnalysisPageComponent implements OnInit {
   }
 
   selectTicker(ticker: string): void {
-    this.searchQuery = '';
+    this.searchQuery.set('');
     this.searchFocused.set(false);
     this.router.navigate(['/analysis', ticker]);
   }
 
   submitSearch(): void {
-    const q = this.searchQuery.trim();
+    const q = this.searchQuery().trim();
     if (!q) return;
     const match = this.searchMatches()[0];
     if (match) {

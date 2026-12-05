@@ -33,9 +33,19 @@ describe('StockAnalysisPageComponent', () => {
   let component: StockAnalysisPageComponent;
   let fixture: ComponentFixture<StockAnalysisPageComponent>;
   let navigate: jasmine.Spy;
+  let searchStocks: jasmine.Spy;
+  let loadWatchlist: jasmine.Spy;
+  let getStockDetail: jasmine.Spy;
 
   beforeEach(async () => {
     navigate = jasmine.createSpy('navigate');
+    searchStocks = jasmine
+      .createSpy('searchStocks')
+      .and.resolveTo([cachedSummary]);
+    loadWatchlist = jasmine.createSpy('loadWatchlist').and.resolveTo([]);
+    getStockDetail = jasmine
+      .createSpy('getStockDetail')
+      .and.returnValue(new Promise<StockDetail>(() => {}));
     await TestBed.configureTestingModule({
       imports: [StockAnalysisPageComponent],
       providers: [
@@ -45,9 +55,9 @@ describe('StockAnalysisPageComponent', () => {
             watchlistError: signal<string | null>(null),
             watchlist: signal([]),
             selectedTicker: signal('AAPL'),
-            searchStocks: async () => [cachedSummary],
-            loadWatchlist: async () => [],
-            getStockDetail: () => new Promise<StockDetail>(() => {}),
+            searchStocks,
+            loadWatchlist,
+            getStockDetail,
           },
         },
         { provide: ActivatedRoute, useValue: { paramMap: of(new Map()) } },
@@ -60,11 +70,22 @@ describe('StockAnalysisPageComponent', () => {
   });
 
   it('navigates to look up a valid ticker not in the loaded list', () => {
-    component.searchQuery = ' shop ';
+    component.searchQuery.set(' shop ');
 
     component.submitSearch();
 
     expect(navigate).toHaveBeenCalledWith(['/analysis', 'SHOP']);
+  });
+
+  it('updates dropdown matches when the search query changes', () => {
+    component.allStocks.set([cachedSummary]);
+    component.searchQuery.set('apple');
+
+    expect(component.searchMatches()).toEqual([cachedSummary]);
+
+    component.searchQuery.set('NVDA');
+
+    expect(component.searchMatches()).toEqual([]);
   });
 
   it('shows the cached summary while full stock details are loading', async () => {
@@ -75,5 +96,14 @@ describe('StockAnalysisPageComponent', () => {
 
     expect(fixture.nativeElement.textContent).toContain('Apple Inc.');
     expect(fixture.nativeElement.querySelector('[role="status"]')).not.toBeNull();
+  });
+
+  it('starts the selected ticker request without waiting for catalog or watchlist', () => {
+    searchStocks.and.returnValue(new Promise<StockSummary[]>(() => {}));
+    loadWatchlist.and.returnValue(new Promise<unknown[]>(() => {}));
+
+    fixture.detectChanges();
+
+    expect(getStockDetail).toHaveBeenCalledWith('AAPL');
   });
 });
