@@ -1,6 +1,12 @@
 # Product Updates
 
-## GitHub Pages deployment
+## Current UI hosting
+
+- The UI is hosted on a Render Static Site, with `/api/*` proxied to the
+  backend. GitHub Pages is retired.
+- Production API requests use relative `/api` URLs.
+
+## Previous GitHub Pages deployment (retired)
 
 - Frontend API URLs now use environment files: local development defaults to
   relative `/api` requests, while production uses the Render backend URL.
