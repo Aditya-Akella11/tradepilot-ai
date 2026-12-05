@@ -40,9 +40,9 @@ import { MarketService } from '../../core/services/market.service';
               class="rounded-xl border border-slate-700 bg-[#091020] px-3 py-2 text-sm uppercase text-white placeholder:normal-case placeholder:text-slate-500 focus:border-blue-500 focus:outline-none" />
             <input type="text" [(ngModel)]="form.company_name" name="company_name" placeholder="Company name (optional)"
               class="rounded-xl border border-slate-700 bg-[#091020] px-3 py-2 text-sm text-white placeholder:text-slate-500 focus:border-blue-500 focus:outline-none" />
-            <input type="number" [(ngModel)]="form.shares" name="shares" required min="0" step="any" placeholder="Quantity"
+            <input type="number" [(ngModel)]="form.shares" name="shares" required min="0" step="any" placeholder="Number of shares"
               class="rounded-xl border border-slate-700 bg-[#091020] px-3 py-2 text-sm text-white placeholder:text-slate-500 focus:border-blue-500 focus:outline-none" />
-            <input type="number" [(ngModel)]="form.purchase_price" name="purchase_price" required min="0" step="any" placeholder="Purchase price"
+            <input type="number" [(ngModel)]="form.purchase_price" name="purchase_price" required min="0" step="any" placeholder="Purchase price per share"
               class="rounded-xl border border-slate-700 bg-[#091020] px-3 py-2 text-sm text-white placeholder:text-slate-500 focus:border-blue-500 focus:outline-none" />
             <button type="submit" class="rounded-xl bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-500 cursor-pointer">Add holding</button>
             <input type="text" [(ngModel)]="form.notes" name="notes" placeholder="Notes (optional)"
@@ -121,7 +121,19 @@ export class PortfolioPageComponent implements OnInit {
   readonly errorMsg = signal<string | null>(null);
   readonly editingId = signal<number | null>(null);
 
-  form = { ticker: '', company_name: '', shares: 0, purchase_price: 0, notes: '' };
+  form: {
+    ticker: string;
+    company_name: string;
+    shares: number | null;
+    purchase_price: number | null;
+    notes: string;
+  } = {
+    ticker: '',
+    company_name: '',
+    shares: null,
+    purchase_price: null,
+    notes: '',
+  };
   editForm = { shares: 0, purchase_price: 0, notes: '' };
 
   async ngOnInit(): Promise<void> {
@@ -136,15 +148,33 @@ export class PortfolioPageComponent implements OnInit {
 
   async addHolding(): Promise<void> {
     this.errorMsg.set(null);
+    const shares = this.form.shares;
+    const purchasePrice = this.form.purchase_price;
+    if (
+      shares === null ||
+      purchasePrice === null ||
+      !Number.isFinite(shares) ||
+      !Number.isFinite(purchasePrice)
+    ) {
+      this.errorMsg.set('Enter the number of shares and purchase price.');
+      return;
+    }
+
     try {
       await this.market.addHolding({
         ticker: this.form.ticker.trim().toUpperCase(),
         company_name: this.form.company_name.trim() || undefined,
-        shares: Number(this.form.shares),
-        purchase_price: Number(this.form.purchase_price),
+        shares,
+        purchase_price: purchasePrice,
         notes: this.form.notes.trim() || undefined,
       });
-      this.form = { ticker: '', company_name: '', shares: 0, purchase_price: 0, notes: '' };
+      this.form = {
+        ticker: '',
+        company_name: '',
+        shares: null,
+        purchase_price: null,
+        notes: '',
+      };
     } catch {
       this.errorMsg.set('That holding could not be added. Check the ticker, quantity, and purchase price.');
     }
