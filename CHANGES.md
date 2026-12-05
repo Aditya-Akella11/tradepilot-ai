@@ -24,6 +24,12 @@
   the Dow 30, Nasdaq-100, and original TradePilot tickers.
 - Stock search reuses cached summaries, shows available stock basics while
   details load, and caches recently viewed details to avoid repeat requests.
+- Stock Analysis adds a "Your price" card that applies the current 3-6 month
+  model rating to an entered bought/considering price using the BUY, bullish
+  WATCH, HOLD, bearish WATCH, and SELL matrix across ahead/even/behind bands.
+  The price exists only in component memory, is never sent or persisted, and
+  cannot change the seven-factor score, rating, or indicators; the card retains
+  the model's risk and existing disclaimer.
 - The app shows a full-screen spinner while the session is initialized, avoiding
   an empty first screen.
 - Stock catalogs and market overviews use stored prices without refreshing

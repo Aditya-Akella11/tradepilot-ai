@@ -16,6 +16,10 @@ import {
   SignalBadgeComponent,
 } from '../../shared/components/signal-badge.component';
 import { SignalBreakdownComponent } from '../../shared/components/signal-breakdown.component';
+import {
+  computePriceStance,
+  PriceStanceMode,
+} from './price-stance';
 
 @Component({
   selector: 'app-stock-analysis-page',
@@ -358,6 +362,106 @@ import { SignalBreakdownComponent } from '../../shared/components/signal-breakdo
         }
         <app-signal-breakdown [breakdown]="detail()!.signal_breakdown" />
 
+        <section
+          class="rounded-2xl border border-slate-800/90 bg-[#0d1526] p-5 space-y-4"
+          aria-labelledby="your-price-heading"
+        >
+          <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+            <div>
+              <h2 id="your-price-heading" class="text-lg font-bold text-white">Your price</h2>
+              <p class="mt-1 text-xs text-slate-400">
+                See how the current model rating applies to a price you bought at or are considering.
+              </p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <app-signal-badge [signal]="detail()!.signal_breakdown.signal" />
+              <span
+                class="inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-medium"
+                [class]="riskClass(detail()!.signal_breakdown.risk_level)"
+              >
+                Risk: {{ detail()!.signal_breakdown.risk_level }}
+              </span>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div>
+              <span class="mb-1.5 block text-xs font-medium text-slate-300">Price context</span>
+              <div
+                role="group"
+                aria-label="Price context"
+                class="inline-flex w-full rounded-xl border border-slate-800 bg-[#091020] p-1"
+              >
+                <button
+                  type="button"
+                  (click)="priceMode.set('bought')"
+                  [attr.aria-pressed]="priceMode() === 'bought'"
+                  class="flex-1 rounded-lg px-3 py-2 text-xs font-semibold transition cursor-pointer"
+                  [class]="priceMode() === 'bought' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-slate-200'"
+                >
+                  I bought at
+                </button>
+                <button
+                  type="button"
+                  (click)="priceMode.set('considering')"
+                  [attr.aria-pressed]="priceMode() === 'considering'"
+                  class="flex-1 rounded-lg px-3 py-2 text-xs font-semibold transition cursor-pointer"
+                  [class]="priceMode() === 'considering' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-slate-200'"
+                >
+                  I'm considering
+                </button>
+              </div>
+            </div>
+
+            <label class="block">
+              <span class="mb-1.5 block text-xs font-medium text-slate-300">Price (USD)</span>
+              <input
+                type="number"
+                inputmode="decimal"
+                min="0.01"
+                step="any"
+                name="yourPrice"
+                placeholder="Enter a price"
+                [ngModel]="enteredPrice()"
+                (ngModelChange)="enteredPrice.set($event)"
+                class="w-full rounded-xl border border-slate-700 bg-[#091020] px-4 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+              />
+            </label>
+          </div>
+
+          @if (priceStance(); as stance) {
+            <div class="rounded-xl border border-slate-800/80 bg-[#091020] p-4 space-y-3" aria-live="polite">
+              <div class="flex flex-wrap items-center gap-2 text-sm font-semibold" [class]="priceMoveClass(stance.pnlPercent)">
+                <span aria-hidden="true">{{ priceMoveSymbol(stance.pnlPercent) }}</span>
+                @if (priceMode() === 'considering' || stance.positionBand === 'even') {
+                  <span class="rounded-md border border-current/20 px-2 py-0.5 font-mono text-xs">
+                    {{ stance.pnlPercent > 0 ? '+' : '' }}{{ stance.pnlPercent | number:'1.1-1' }}%
+                  </span>
+                }
+                <span>{{ stance.positionLine }}</span>
+              </div>
+              @if (stance.trendNote) {
+                <p class="text-xs leading-relaxed text-slate-300">{{ stance.trendNote }}</p>
+              }
+              <div class="border-t border-slate-800/80 pt-3">
+                <h3 class="text-sm font-bold text-white">{{ stance.stanceHeadline }}</h3>
+                <p class="mt-1 text-xs leading-relaxed text-slate-300">{{ stance.stanceExplanation }}</p>
+              </div>
+            </div>
+          } @else {
+            <p class="rounded-xl border border-slate-800/80 bg-[#091020] px-4 py-3 text-xs text-slate-400" role="status">
+              Enter a price to see how the rating applies at that price
+            </p>
+          }
+
+          <p class="text-xs leading-relaxed text-slate-400">
+            This interpretation uses the model's 3-6 month horizon.
+          </p>
+          <p class="border-t border-slate-800/70 pt-3 text-[11px] leading-relaxed text-slate-500">
+            {{ detail()!.signal_breakdown.disclaimer }}
+          </p>
+        </section>
+
         <!-- Technical Indicators with Simple Beginner Explanations -->
         <section>
           <div class="mb-3">
@@ -695,6 +799,25 @@ export class StockAnalysisPageComponent implements OnInit {
     );
   });
 
+  readonly enteredPrice = signal<string | number | null>('');
+  readonly priceMode = signal<PriceStanceMode>('bought');
+  readonly priceStance = computed(() => {
+    const stock = this.detail();
+    if (!stock) return null;
+    return computePriceStance(
+      {
+        signal: stock.signal_breakdown.signal,
+        trend_bias: stock.signal_breakdown.trend_bias,
+        latest_close: stock.price,
+        latest_sma200: this.sma200Available()
+          ? stock.indicators.latest_sma200
+          : null,
+      },
+      this.enteredPrice(),
+      this.priceMode()
+    );
+  });
+
   async ngOnInit(): Promise<void> {
     this.route.paramMap.subscribe((params) => {
       const ticker =
@@ -711,6 +834,7 @@ export class StockAnalysisPageComponent implements OnInit {
 
   async loadStock(ticker: string): Promise<void> {
     const normalizedTicker = ticker.trim().toUpperCase();
+    if (normalizedTicker !== this.loadingTicker()) this.enteredPrice.set('');
     this.loadingTicker.set(normalizedTicker);
     this.intradayPoints.set(null);
     this.intradayNote.set(null);
@@ -774,5 +898,24 @@ export class StockAnalysisPageComponent implements OnInit {
       negative: 'bg-rose-500/15 text-rose-300 border-rose-500/30',
     };
     return `inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${map[tone]}`;
+  }
+
+  priceMoveClass(pnlPercent: number): string {
+    if (pnlPercent > 0) return 'text-emerald-300';
+    if (pnlPercent < 0) return 'text-rose-300';
+    return 'text-slate-300';
+  }
+
+  priceMoveSymbol(pnlPercent: number): string {
+    if (pnlPercent > 0) return '▲';
+    if (pnlPercent < 0) return '▼';
+    return '•';
+  }
+
+  riskClass(level: string): string {
+    if (level === 'High') return 'bg-rose-500/15 text-rose-300 border-rose-500/40';
+    if (level === 'Elevated') return 'bg-amber-500/15 text-amber-300 border-amber-500/40';
+    if (level === 'Moderate') return 'bg-blue-500/15 text-blue-300 border-blue-500/40';
+    return 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40';
   }
 }
