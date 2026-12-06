@@ -12,7 +12,7 @@ from app.services.market_service import _summary_from_bars
 def get_stock_screener(
     db: Session,
     *,
-    signals: set[str],
+    signal: str | None,
     trend_bias: set[str],
     risk_levels: set[str],
     sector: str | None,
@@ -116,7 +116,7 @@ def get_stock_screener(
                 * 100
             )
 
-        if signals and summary.signal not in signals:
+        if signal is not None and summary.signal != signal:
             continue
         if trend_bias and summary.trend_bias not in trend_bias:
             continue

@@ -20,6 +20,16 @@ class UserOut(BaseModel):
     # Simulator? Only a boolean ever leaves the API - the configured
     # admin domain itself is never exposed.
     can_use_simulator: bool = False
+    last_opened_at: datetime | None = None
+    previous_last_opened_at: datetime | None = None
+    rating_changes_since_last_visit: int = 0
+
+
+class AdminUserOut(BaseModel):
+    email: str
+    is_admin: bool
+    created_at: datetime
+    last_opened_at: datetime | None = None
 
 
 class DomainAvailabilityOut(BaseModel):
@@ -38,6 +48,7 @@ class DomainAvailabilityOut(BaseModel):
 SignalType = Literal["BUY", "HOLD", "WATCH", "SELL"]
 TrendBias = Literal["Bullish", "Neutral", "Bearish"]
 RiskLevel = Literal["Low", "Moderate", "Elevated", "High"]
+PositionBand = Literal["ahead", "even", "behind"]
 DataSourceBadge = Literal["from_database", "fetched_live_and_saved"]
 
 
@@ -285,12 +296,41 @@ class AssistantAskOut(BaseModel):
 
 class WatchlistAddIn(BaseModel):
     ticker: str = Field(min_length=1, max_length=16)
+    buy_price: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+
+
+class WatchlistPriceUpdateIn(BaseModel):
+    buy_price: float | None = Field(gt=0, allow_inf_nan=False)
+
+
+class PriceStanceOut(BaseModel):
+    position_band: PositionBand
+    pnl_percent: float
+    stance_headline: Literal["Hold", "Watch", "Sell"]
+    stance_explanation: str
+    reasons: list[str]
+    position_line: str = ""
+    trend_note: str = ""
 
 
 class WatchlistItemOut(BaseModel):
     id: int
     ticker: str
     created_at: datetime
+    name: str | None = None
+    sector: str | None = None
+    price: float | None = None
+    change: float | None = None
+    change_percent: float | None = None
+    five_day_change_percent: float | None = None
+    signal: SignalType | None = None
+    trend_bias: TrendBias | None = None
+    confidence_score: int | None = None
+    risk_level: RiskLevel | None = None
+    buy_price: float | None = None
+    pnl_percent: float | None = None
+    position_band: PositionBand | None = None
+    your_call: PriceStanceOut | None = None
 
 
 class PortfolioHoldingCreateIn(BaseModel):

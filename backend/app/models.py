@@ -1,4 +1,5 @@
 from datetime import date, datetime, timezone
+from decimal import Decimal
 from sqlalchemy import (
     BigInteger,
     Boolean,
@@ -7,6 +8,7 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     Integer,
+    Numeric,
     String,
     Text,
     UniqueConstraint,
@@ -29,6 +31,9 @@ class User(Base):
     password_hash: Mapped[str] = mapped_column(String(512), nullable=False)
     is_admin: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    last_opened_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True,
+    )
 
     watchlist_items: Mapped[list["WatchlistItem"]] = relationship(
         back_populates="user",
@@ -52,6 +57,7 @@ class WatchlistItem(Base):
         index=True,
     )
     ticker: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
+    buy_price: Mapped[Decimal | None] = mapped_column(Numeric(18, 6), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
 
     user: Mapped[User] = relationship(back_populates="watchlist_items")

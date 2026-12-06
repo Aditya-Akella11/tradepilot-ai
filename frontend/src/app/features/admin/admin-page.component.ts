@@ -1,7 +1,7 @@
 import { CommonModule } from '@angular/common';
 import { Component, OnInit, inject, signal } from '@angular/core';
 import { MatIconModule } from '@angular/material/icon';
-import { ApiFetchLog, DomainAvailability } from '../../core/models/api.models';
+import { AdminUser, ApiFetchLog, DomainAvailability } from '../../core/models/api.models';
 import { AuthService } from '../../core/services/auth.service';
 import { MarketService } from '../../core/services/market.service';
 
@@ -16,6 +16,7 @@ export class AdminPageComponent implements OnInit {
   private readonly market = inject(MarketService);
 
   readonly domains = signal<DomainAvailability[]>([]);
+  readonly users = signal<AdminUser[]>([]);
   readonly logs = signal<ApiFetchLog[]>([]);
   readonly errorMsg = signal<string | null>(null);
 
@@ -26,10 +27,12 @@ export class AdminPageComponent implements OnInit {
 
   async refresh(): Promise<void> {
     try {
-      const [domains, logs] = await Promise.all([
+      const [users, domains, logs] = await Promise.all([
+        this.market.adminGetUsers(),
         this.market.adminGetDomains(),
         this.market.adminGetFetchLogs(),
       ]);
+      this.users.set(users);
       this.domains.set(domains);
       this.logs.set(logs);
     } catch {

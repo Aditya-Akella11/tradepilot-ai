@@ -1,5 +1,4 @@
-"""Item 2: watchlist is capped at 10 stocks per user (Item 4: watchlist only -
-no purchase data is involved anywhere in these calls)."""
+"""The watchlist cap remains 10 items per user."""
 from app.routers.watchlist import MAX_WATCHLIST_PER_USER
 
 TICKERS_10 = ["AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "KO", "JPM", "JNJ", "AMD"]
@@ -35,6 +34,9 @@ def test_watchlist_cap_of_10_and_idempotent_readd(client):
     assert len(items) == 10
     assert [i["ticker"] for i in items].count("AAPL") == 1
 
-    # Watchlist items carry only ticker + added date - no money fields (Item 4)
+    # Existing watchlist rows remain without a user-entered buy price.
     for item in items:
-        assert set(item.keys()) == {"id", "ticker", "created_at"}
+        assert item["buy_price"] is None
+        assert item["pnl_percent"] is None
+        assert item["position_band"] is None
+        assert item["your_call"] is None

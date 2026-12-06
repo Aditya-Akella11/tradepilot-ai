@@ -1,15 +1,18 @@
+from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.models import StockProfile, User
+from app.models import SignalSnapshot, StockProfile, User
 from app.schemas import (
     AssistantAskIn,
     AssistantAskOut,
     MarketNewsBundleOut,
     IntradayOut,
     MarketOverviewOut,
+    PriceStanceOut,
     ScreenerResponseOut,
     StockDetailOut,
     StockSummaryOut,
@@ -17,12 +20,17 @@ from app.schemas import (
 from app.security import get_current_user
 from app.services.indicators import generate_assistant_answer
 from app.services.market_service import (
+    _apply_shock_hold,
+    _load_bars,
+    _summary_from_bars,
     build_stock_summary,
     get_intraday,
     get_market_news_bundle,
     get_market_overview,
     get_stock_detail,
 )
+from app.services.indicators import compute_indicators_from_bars, derive_signal_breakdown
+from app.services.price_stance import compute_price_stance
 from app.services.screener_service import get_stock_screener
 
 router = APIRouter(prefix="/api/market", tags=["market"])
@@ -57,9 +65,87 @@ def market_overview(
     return get_market_overview(db)
 
 
+@router.get("/price-stance", response_model=PriceStanceOut)
+def stock_price_stance(
+    ticker: str = Query(min_length=1, max_length=16),
+    price: float = Query(gt=0, allow_inf_nan=False),
+    mode: Literal["bought", "considering"] = Query(default="bought"),
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+):
+    norm = ticker.strip().upper()
+    profile = db.scalar(select(StockProfile).where(StockProfile.ticker == norm))
+    if profile is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Ticker not found - check the symbol and try again.",
+        )
+
+    bars = _load_bars(db, norm)
+    if not bars:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No stored price history is available for this ticker.",
+        )
+    indicators = compute_indicators_from_bars(bars, include_series=False)
+    breakdown = derive_signal_breakdown(
+        float(bars[-1].close),
+        indicators,
+        bars,
+        bars[-1].date,
+        with_shock_hold=True,
+    )
+    previous_snapshot = db.scalar(
+        select(SignalSnapshot)
+        .where(
+            SignalSnapshot.ticker == norm,
+            SignalSnapshot.bar_date < bars[-1].date,
+        )
+        .order_by(SignalSnapshot.bar_date.desc())
+        .limit(1)
+    )
+    breakdown, rating_held_by_shock = _apply_shock_hold(
+        breakdown, previous_snapshot
+    )
+    summary = _summary_from_bars(
+        profile,
+        bars,
+        "from_database",
+        indicators=indicators,
+        breakdown=breakdown,
+    )
+    if summary is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No stored price history is available for this ticker.",
+        )
+    stance = compute_price_stance(
+        signal=breakdown.signal,
+        outlook=breakdown.trend_bias,
+        latest_close=summary.price,
+        buy_price=price,
+        risk_level=summary.risk_level,
+        five_day_change_percent=summary.five_day_change_percent,
+        rating_held_by_shock=rating_held_by_shock,
+        avg_daily_move_percent=breakdown.avg_daily_move_percent,
+        mode=mode,
+        sma200=(
+            indicators.latest_sma200
+            if len(bars) >= 200
+            else None
+        ),
+    )
+    if stance is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Price must be greater than zero.",
+        )
+    return stance
+
+
 @router.get("/screener", response_model=ScreenerResponseOut)
 def stock_screener(
-    signals: str | None = Query(default=None, max_length=64),
+    signal: list[str] | None = Query(default=None),
     trend_bias: str | None = Query(default=None, max_length=32),
     risk_levels: str | None = Query(default=None, max_length=64),
     sector: str | None = Query(default=None, max_length=120),
@@ -98,12 +184,25 @@ def stock_screener(
             detail=f"Invalid trend_position: {trend_position}",
         )
 
+    selected_signal = None
+    if signal:
+        if len(signal) > 1 or "," in signal[0]:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Choose at most one screener signal.",
+            )
+        value = signal[0].strip().upper()
+        if value:
+            if value not in {"BUY", "WATCH", "HOLD", "SELL"}:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=f"Invalid signal: {value}",
+                )
+            selected_signal = value
+
     return get_stock_screener(
         db,
-        signals=_parse_filter_values(
-            signals, allowed={"BUY", "WATCH", "HOLD", "SELL"},
-            label="signals", uppercase=True,
-        ),
+        signal=selected_signal,
         trend_bias=_parse_filter_values(
             trend_bias, allowed={"Bullish", "Neutral", "Bearish"}, label="trend_bias"
         ),

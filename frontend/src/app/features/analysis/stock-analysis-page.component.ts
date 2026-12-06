@@ -1,9 +1,9 @@
 import { CommonModule } from '@angular/common';
-import { Component, OnInit, computed, inject, signal } from '@angular/core';
+import { Component, OnDestroy, OnInit, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { MatIconModule } from '@angular/material/icon';
 import { ActivatedRoute, Router } from '@angular/router';
-import { IntradayCandlePoint, StockDetail, StockSummary, Timeframe } from '../../core/models/api.models';
+import { IntradayCandlePoint, PriceStance, StockDetail, StockSummary, Timeframe } from '../../core/models/api.models';
 import { MarketService } from '../../core/services/market.service';
 import {
   IndicatorLightweightChartComponent,
@@ -16,10 +16,6 @@ import {
   SignalBadgeComponent,
 } from '../../shared/components/signal-badge.component';
 import { SignalBreakdownComponent } from '../../shared/components/signal-breakdown.component';
-import {
-  computePriceStance,
-  PriceStanceMode,
-} from './price-stance';
 
 @Component({
   selector: 'app-stock-analysis-page',
@@ -36,7 +32,7 @@ import {
   ],
   templateUrl: './stock-analysis-page.component.html',
 })
-export class StockAnalysisPageComponent implements OnInit {
+export class StockAnalysisPageComponent implements OnInit, OnDestroy {
   private readonly market = inject(MarketService);
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
@@ -168,23 +164,12 @@ export class StockAnalysisPageComponent implements OnInit {
   });
 
   readonly enteredPrice = signal<string | number | null>('');
-  readonly priceMode = signal<PriceStanceMode>('bought');
-  readonly priceStance = computed(() => {
-    const stock = this.detail();
-    if (!stock) return null;
-    return computePriceStance(
-      {
-        signal: stock.signal_breakdown.signal,
-        trend_bias: stock.signal_breakdown.trend_bias,
-        latest_close: stock.price,
-        latest_sma200: this.sma200Available()
-          ? stock.indicators.latest_sma200
-          : null,
-      },
-      this.enteredPrice(),
-      this.priceMode()
-    );
-  });
+  readonly priceMode = signal<'bought' | 'considering'>('bought');
+  readonly priceStance = signal<PriceStance | null>(null);
+  readonly priceStanceLoading = signal(false);
+  readonly priceStanceError = signal<string | null>(null);
+  private priceStanceTimer: ReturnType<typeof setTimeout> | null = null;
+  private priceStanceRequest = 0;
 
   async ngOnInit(): Promise<void> {
     this.route.paramMap.subscribe((params) => {
@@ -200,9 +185,68 @@ export class StockAnalysisPageComponent implements OnInit {
     await Promise.all([stocksRequest, watchlistRequest]);
   }
 
+  ngOnDestroy(): void {
+    this.cancelPriceStanceRequest();
+  }
+
+  onPriceChange(value: string | number | null): void {
+    this.enteredPrice.set(value);
+    this.cancelPriceStanceRequest();
+    this.priceStance.set(null);
+    this.priceStanceError.set(null);
+
+    const rawPrice = typeof value === 'string' ? value.trim() : value;
+    if (rawPrice === '' || rawPrice === null) return;
+    const price = Number(rawPrice);
+    const ticker = this.detail()?.ticker;
+    if (!Number.isFinite(price) || price <= 0 || !ticker) return;
+
+    this.priceStanceLoading.set(true);
+    const requestId = this.priceStanceRequest;
+    this.priceStanceTimer = setTimeout(() => {
+      this.priceStanceTimer = null;
+      void this.market.getPriceStance(ticker, price, this.priceMode())
+        .then((stance) => {
+          if (requestId === this.priceStanceRequest) this.priceStance.set(stance);
+        })
+        .catch(() => {
+          if (requestId === this.priceStanceRequest) {
+            this.priceStanceError.set(
+              "Your price comparison couldn't be loaded. Please try again."
+            );
+          }
+        })
+        .finally(() => {
+          if (requestId === this.priceStanceRequest) {
+            this.priceStanceLoading.set(false);
+          }
+        });
+    }, 250);
+  }
+
+  setPriceMode(mode: 'bought' | 'considering'): void {
+    if (this.priceMode() === mode) return;
+    this.priceMode.set(mode);
+    this.onPriceChange(this.enteredPrice());
+  }
+
+  private cancelPriceStanceRequest(): void {
+    if (this.priceStanceTimer !== null) {
+      clearTimeout(this.priceStanceTimer);
+      this.priceStanceTimer = null;
+    }
+    this.priceStanceRequest += 1;
+    this.priceStanceLoading.set(false);
+  }
+
   async loadStock(ticker: string): Promise<void> {
     const normalizedTicker = ticker.trim().toUpperCase();
-    if (normalizedTicker !== this.loadingTicker()) this.enteredPrice.set('');
+    this.cancelPriceStanceRequest();
+    this.priceStance.set(null);
+    this.priceStanceError.set(null);
+    if (normalizedTicker !== this.loadingTicker()) {
+      this.enteredPrice.set('');
+    }
     this.loadingTicker.set(normalizedTicker);
     this.intradayPoints.set(null);
     this.intradayNote.set(null);
@@ -212,6 +256,8 @@ export class StockAnalysisPageComponent implements OnInit {
     try {
       const data = await this.market.getStockDetail(normalizedTicker);
       this.detail.set(data);
+      const enteredPrice = this.enteredPrice();
+      if (enteredPrice !== '') this.onPriceChange(enteredPrice);
     } catch {
       this.notFoundMsg.set(
         `We couldn't find that ticker - check the symbol and try again.`

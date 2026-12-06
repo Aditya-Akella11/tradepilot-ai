@@ -2,7 +2,8 @@ import { CommonModule } from '@angular/common';
 import { Component, OnInit, computed, inject, signal } from '@angular/core';
 import { MatIconModule } from '@angular/material/icon';
 import { Router } from '@angular/router';
-import { SignalType, StockSummary } from '../../core/models/api.models';
+import { SignalType, StockSummary, WatchlistItem } from '../../core/models/api.models';
+import { AuthService } from '../../core/services/auth.service';
 import { MAX_WATCHLIST, MarketService } from '../../core/services/market.service';
 import { IntradayTrendChartComponent, SparklineSvgComponent } from '../../shared/components/lightweight-charts.component';
 import {
@@ -24,6 +25,7 @@ import {
   templateUrl: './dashboard-page.component.html',
 })
 export class DashboardPageComponent implements OnInit {
+  readonly auth = inject(AuthService);
   private readonly market = inject(MarketService);
   readonly router = inject(Router);
   readonly Math = Math;
@@ -71,15 +73,6 @@ export class DashboardPageComponent implements OnInit {
       ring: 'ring-2 ring-rose-400/60',
     },
   ];
-
-  readonly watchlistStocks = computed<StockSummary[]>(() => {
-    const ov = this.overview();
-    if (!ov) return [];
-    const map = new Map(ov.stocks.map((s) => [s.ticker, s]));
-    return this.watchlist()
-      .map((w) => map.get(w.ticker))
-      .filter((s): s is StockSummary => Boolean(s));
-  });
 
   readonly availableToWatch = computed<StockSummary[]>(() => {
     const ov = this.overview();
@@ -151,6 +144,61 @@ export class DashboardPageComponent implements OnInit {
 
   async removeWatch(ticker: string): Promise<void> {
     await this.market.removeFromWatchlist(ticker);
+  }
+
+  readonly editingBuyPriceTicker = signal<string | null>(null);
+  readonly buyPriceDraft = signal('');
+  readonly savingBuyPriceTicker = signal<string | null>(null);
+
+  editBuyPrice(item: WatchlistItem): void {
+    this.watchlistError.set(null);
+    this.editingBuyPriceTicker.set(item.ticker);
+    this.buyPriceDraft.set(item.buy_price === null ? '' : String(item.buy_price));
+  }
+
+  onBuyPriceInput(event: Event): void {
+    this.buyPriceDraft.set((event.target as HTMLInputElement).value);
+  }
+
+  async saveBuyPrice(ticker: string): Promise<void> {
+    const price = Number(this.buyPriceDraft().trim());
+    if (!Number.isFinite(price) || price <= 0) {
+      this.watchlistError.set('Enter a buy price greater than zero.');
+      return;
+    }
+    this.savingBuyPriceTicker.set(ticker);
+    try {
+      const saved = await this.market.updateWatchlistBuyPrice(ticker, price);
+      if (saved) this.editingBuyPriceTicker.set(null);
+    } finally {
+      this.savingBuyPriceTicker.set(null);
+    }
+  }
+
+  async clearBuyPrice(ticker: string): Promise<void> {
+    this.savingBuyPriceTicker.set(ticker);
+    try {
+      const cleared = await this.market.updateWatchlistBuyPrice(ticker, null);
+      if (cleared) this.editingBuyPriceTicker.set(null);
+    } finally {
+      this.savingBuyPriceTicker.set(null);
+    }
+  }
+
+  yourCallClass(headline: string): string {
+    if (headline === 'Sell') {
+      return 'border-rose-500/40 bg-rose-500/15 text-rose-300';
+    }
+    if (headline === 'Watch') {
+      return 'border-amber-500/40 bg-amber-500/15 text-amber-300';
+    }
+    return 'border-blue-500/40 bg-blue-500/15 text-blue-300';
+  }
+
+  pnlClass(pnlPercent: number): string {
+    if (pnlPercent > 0) return 'text-emerald-300';
+    if (pnlPercent < 0) return 'text-rose-300';
+    return 'text-slate-300';
   }
 
   openAnalysis(ticker: string): void {

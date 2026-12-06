@@ -11,6 +11,16 @@ export interface User {
   is_admin: boolean;
   created_at: string;
   can_use_simulator: boolean;
+  last_opened_at: string | null;
+  previous_last_opened_at: string | null;
+  rating_changes_since_last_visit: number;
+}
+
+export interface AdminUser {
+  email: string;
+  is_admin: boolean;
+  created_at: string;
+  last_opened_at: string | null;
 }
 
 export interface DomainAvailability {
@@ -222,6 +232,30 @@ export interface WatchlistItem {
   id: number;
   ticker: string;
   created_at: string;
+  name: string | null;
+  sector: string | null;
+  price: number | null;
+  change: number | null;
+  change_percent: number | null;
+  five_day_change_percent: number | null;
+  signal: SignalType | null;
+  trend_bias: TrendBias | null;
+  confidence_score: number | null;
+  risk_level: RiskLevel | null;
+  buy_price: number | null;
+  pnl_percent: number | null;
+  position_band: 'ahead' | 'even' | 'behind' | null;
+  your_call: PriceStance | null;
+}
+
+export interface PriceStance {
+  position_band: 'ahead' | 'even' | 'behind';
+  pnl_percent: number;
+  stance_headline: 'Hold' | 'Watch' | 'Sell';
+  stance_explanation: string;
+  reasons: string[];
+  position_line: string;
+  trend_note: string;
 }
 
 export interface PortfolioHolding {

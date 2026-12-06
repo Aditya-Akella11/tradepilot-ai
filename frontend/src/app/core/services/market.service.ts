@@ -4,12 +4,14 @@ import { firstValueFrom } from 'rxjs';
 import { environment } from '../../../environments/environment';
 import {
   ApiFetchLog,
+  AdminUser,
   AssistantAskResponse,
   IntradayResponse,
   DomainAvailability,
   MarketNewsBundle,
   MarketOverview,
   PortfolioSummary,
+  PriceStance,
   ScreenerResponse,
   SimulatorResult,
   StockDetail,
@@ -157,6 +159,22 @@ export class MarketService {
     );
   }
 
+  async getPriceStance(
+    ticker: string,
+    price: number,
+    mode: 'bought' | 'considering' = 'bought',
+  ): Promise<PriceStance> {
+    return firstValueFrom(
+      this.http.get<PriceStance>(`${environment.apiUrl}/api/market/price-stance`, {
+        params: {
+          ticker: ticker.trim().toUpperCase(),
+          price: String(price),
+          mode,
+        },
+      })
+    );
+  }
+
   async loadNews(): Promise<MarketNewsBundle> {
     return firstValueFrom(
       this.http.get<MarketNewsBundle>(`${environment.apiUrl}/api/market/news`)
@@ -173,7 +191,7 @@ export class MarketService {
     return items;
   }
 
-  async addToWatchlist(ticker: string): Promise<void> {
+  async addToWatchlist(ticker: string, buyPrice?: number): Promise<void> {
     this.watchlistError.set(null);
     if (
       this.watchlist().length >= MAX_WATCHLIST &&
@@ -186,6 +204,7 @@ export class MarketService {
       await firstValueFrom(
         this.http.post<WatchlistItem>(`${environment.apiUrl}/api/watchlist`, {
           ticker: ticker.toUpperCase(),
+          ...(buyPrice === undefined ? {} : { buy_price: buyPrice }),
         })
       );
     } catch (err: unknown) {
@@ -194,6 +213,29 @@ export class MarketService {
       return;
     }
     await this.loadWatchlist();
+  }
+
+  async updateWatchlistBuyPrice(
+    ticker: string,
+    buyPrice: number | null
+  ): Promise<boolean> {
+    this.watchlistError.set(null);
+    try {
+      const updated = await firstValueFrom(
+        this.http.patch<WatchlistItem>(
+          `${environment.apiUrl}/api/watchlist/${encodeURIComponent(ticker.toUpperCase())}`,
+          { buy_price: buyPrice }
+        )
+      );
+      this.watchlist.update((items) =>
+        items.map((item) => item.ticker === updated.ticker ? updated : item)
+      );
+      return true;
+    } catch (err: unknown) {
+      const detail = (err as { error?: { detail?: string } })?.error?.detail;
+      this.watchlistError.set(detail ?? 'Could not update that buy price.');
+      return false;
+    }
   }
 
   async removeFromWatchlist(ticker: string): Promise<void> {
@@ -262,6 +304,12 @@ export class MarketService {
   async adminGetDomains(): Promise<DomainAvailability[]> {
     return firstValueFrom(
       this.http.get<DomainAvailability[]>(`${environment.apiUrl}/api/admin/domains`)
+    );
+  }
+
+  async adminGetUsers(): Promise<AdminUser[]> {
+    return firstValueFrom(
+      this.http.get<AdminUser[]>(`${environment.apiUrl}/api/admin/users`)
     );
   }
 

@@ -11,9 +11,12 @@ a brokerage and does not place trades.
 - A stock screener for filtering the full seeded universe by model signal,
   risk, sector, market capitalisation, RSI, and long-term trend.
 - On-demand loading for individual ticker details.
-- Personal watchlists and portfolios.
+- Personal watchlists with buy-price-aware "Your call" context, and
+  portfolios.
 - Market news, economic events, and a historical signal simulator.
 - An assistant that explains computed indicators and risk factors.
+- Dashboard last-visit and rating-change summaries, with an admin-only user
+  activity table.
 
 ## Data and privacy
 
