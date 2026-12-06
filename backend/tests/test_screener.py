@@ -77,7 +77,7 @@ def test_each_screener_filter_alone_matches_its_criteria(
     _signup(client)
 
     cases = [
-        ({"signals": "BUY"}, lambda row: row["signal"] == "BUY"),
+        ({"signal": "BUY"}, lambda row: row["signal"] == "BUY"),
         ({"trend_bias": "Bullish"}, lambda row: row["trend_bias"] == "Bullish"),
         ({"risk_levels": "High"}, lambda row: row["risk_level"] == "High"),
         ({"sector": "Technology"}, lambda row: row["sector"] == "Technology"),
@@ -100,13 +100,33 @@ def test_each_screener_filter_alone_matches_its_criteria(
         assert all(predicate(row) for row in result["items"]), params
 
 
+def test_screener_signal_filter_is_single_select(client, db_session_factory):
+    _seed_screener_stocks(db_session_factory)
+    _signup(client)
+
+    buys = _get_items(client, signal="BUY")
+    assert buys["total"] > 0
+    assert all(row["signal"] == "BUY" for row in buys["items"])
+
+    comma_separated = client.get(
+        "/api/market/screener",
+        params={"signal": "BUY,SELL"},
+    )
+    repeated = client.get(
+        "/api/market/screener",
+        params=[("signal", "BUY"), ("signal", "SELL")],
+    )
+    assert comma_separated.status_code == 400
+    assert repeated.status_code == 400
+
+
 def test_screener_combines_filters_with_and(client, db_session_factory):
     _seed_screener_stocks(db_session_factory)
     _signup(client)
 
     result = _get_items(
         client,
-        signals="BUY",
+        signal="BUY",
         sector="Technology",
         min_market_cap=100,
         trend_position="above_sma200",

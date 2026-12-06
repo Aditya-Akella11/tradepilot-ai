@@ -17,6 +17,35 @@
         }
 
         <section class="rounded-2xl border border-slate-800/90 bg-[#0d1526] p-5">
+          <h2 class="text-base font-semibold text-white">Users</h2>
+          <p class="mt-1 text-xs text-slate-400">Account creation and latest app visit.</p>
+          @if (users().length === 0) {
+            <div class="mt-3 rounded-xl border border-dashed border-slate-800 p-6 text-center text-sm text-slate-400">No user accounts found.</div>
+          } @else {
+            <div class="mt-3 overflow-x-auto">
+              <table class="w-full min-w-[560px] text-left text-sm">
+                <thead><tr class="border-b border-slate-800 text-xs text-slate-400">
+                  <th class="py-2 pr-3">Email</th><th class="py-2 pr-3">Role</th>
+                  <th class="py-2 pr-3">Created</th><th class="py-2">Last Opened</th>
+                </tr></thead>
+                <tbody>
+                  @for (user of users(); track user.email) {
+                    <tr class="border-b border-slate-800/60">
+                      <td class="py-3 pr-3 text-slate-200">{{ user.email }}</td>
+                      <td class="py-3 pr-3 text-slate-300">{{ user.is_admin ? 'Admin' : 'User' }}</td>
+                      <td class="py-3 pr-3 text-slate-400">{{ user.created_at | date:'mediumDate' }}</td>
+                      <td class="py-3 text-slate-400">
+                        {{ user.last_opened_at ? (user.last_opened_at | date:'medium') : 'Never' }}
+                      </td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+          }
+        </section>
+
+        <section class="rounded-2xl border border-slate-800/90 bg-[#0d1526] p-5">
           <h2 class="text-base font-semibold text-white">Allowed Email Domains (read-only)</h2>
           <p class="mt-1 text-xs leading-relaxed text-slate-400">
             Domains are configured in the server <code class="font-mono text-slate-300">.env</code> file

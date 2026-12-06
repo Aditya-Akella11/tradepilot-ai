@@ -13,13 +13,15 @@ import { MarketService } from '../../core/services/market.service';
 import {
   buildScreenerQueryParams,
   MarketCapBucket,
+  createPresetFilters,
   ScreenerFilters,
+  ScreenerPreset,
   ScreenerSort,
   ScreenerTrendPosition,
 } from './screener-query';
 
 const DEFAULT_FILTERS: ScreenerFilters = {
-  signals: [],
+  signal: null,
   trendBias: null,
   riskLevels: [],
   sector: '',
@@ -97,15 +99,12 @@ export class ScreenerPageComponent implements OnInit, OnDestroy {
   }
 
   toggleSignal(signalType: SignalType): void {
-    const selected = this.filters().signals;
-    const signals = selected.includes(signalType)
-      ? selected.filter((item) => item !== signalType)
-      : [...selected, signalType];
-    this.updateFilters({ signals });
+    const signal = this.filters().signal === signalType ? null : signalType;
+    this.updateFilters({ signal });
   }
 
   isSignalSelected(signalType: SignalType): boolean {
-    return this.filters().signals.includes(signalType);
+    return this.filters().signal === signalType;
   }
 
   toggleRisk(level: RiskLevel): void {
@@ -166,19 +165,12 @@ export class ScreenerPageComponent implements OnInit, OnDestroy {
     }, 250);
   }
 
-  applyPreset(preset: 'strong-buys' | 'oversold-watch' | 'above-trend'): void {
+  applyPreset(preset: ScreenerPreset): void {
     this.clearSearchTimer();
-    const next: ScreenerFilters = { ...DEFAULT_FILTERS };
-    if (preset === 'strong-buys') {
-      next.signals = ['BUY'];
-      next.riskLevels = ['Low', 'Moderate'];
-    } else if (preset === 'oversold-watch') {
-      next.signals = ['WATCH', 'BUY'];
-      next.rsiMax = 35;
-    } else {
-      next.signals = ['BUY', 'WATCH'];
-      next.trendPosition = 'above_sma200';
-    }
+    const next: ScreenerFilters = {
+      ...DEFAULT_FILTERS,
+      ...createPresetFilters(preset),
+    };
     this.filters.set(next);
     void this.load();
   }

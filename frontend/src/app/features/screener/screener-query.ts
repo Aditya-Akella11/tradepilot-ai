@@ -13,7 +13,7 @@ export type ScreenerSort =
 export type SortDirection = 'asc' | 'desc';
 
 export interface ScreenerFilters {
-  signals: SignalType[];
+  signal: SignalType | null;
   trendBias: TrendBias | null;
   riskLevels: RiskLevel[];
   sector: string;
@@ -38,7 +38,7 @@ export function buildScreenerQueryParams(
     page_size: String(filters.pageSize),
   };
 
-  if (filters.signals.length) params['signals'] = filters.signals.join(',');
+  if (filters.signal) params['signal'] = filters.signal;
   if (filters.trendBias) params['trend_bias'] = filters.trendBias;
   if (filters.riskLevels.length) {
     params['risk_levels'] = filters.riskLevels.join(',');
@@ -72,4 +72,18 @@ export function buildScreenerQueryParams(
   if (query) params['q'] = query;
 
   return params;
+}
+
+export type ScreenerPreset = 'strong-buys' | 'oversold-watch' | 'above-trend';
+
+export function createPresetFilters(
+  preset: ScreenerPreset
+): Partial<ScreenerFilters> {
+  if (preset === 'strong-buys') {
+    return { signal: 'BUY', riskLevels: ['Low', 'Moderate'] };
+  }
+  if (preset === 'oversold-watch') {
+    return { signal: 'WATCH', rsiMax: 35 };
+  }
+  return { signal: 'BUY', trendPosition: 'above_sma200' };
 }

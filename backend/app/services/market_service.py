@@ -29,6 +29,7 @@ from app.schemas import (
     MarketNewsItemOut,
     MarketOverviewOut,
     SectorTrendOut,
+    SignalBreakdownOut,
     StockDetailOut,
     StockSummaryOut,
 )
@@ -289,6 +290,27 @@ def _source_label(badge: DataSourceBadge) -> str:
     )
 
 
+def _apply_shock_hold(
+    breakdown: SignalBreakdownOut,
+    previous_snapshot: SignalSnapshot | None,
+) -> tuple[SignalBreakdownOut, bool]:
+    if not breakdown.is_shock_day:
+        return breakdown, False
+    if previous_snapshot is None:
+        return breakdown.model_copy(update={
+            "stability_label": "Shock day - rating held, provisional score unconfirmed",
+            "stability_warning": None,
+        }), True
+    if previous_snapshot.signal != breakdown.raw_signal:
+        return breakdown.model_copy(update={
+            "signal": previous_snapshot.signal,
+            "trend_bias": previous_snapshot.trend_bias,
+            "stability_label": "Shock day - rating held, provisional score unconfirmed",
+            "stability_warning": None,
+        }), True
+    return breakdown, False
+
+
 def _summary_from_bars(
     profile: StockProfile,
     bars: list[PriceBarDaily],
@@ -439,19 +461,8 @@ def _enrich_breakdown_with_snapshot(db: Session, ticker: str, breakdown, bar_dat
             stability_warning=warning,
         )
 
-    # Item 8: shock-day rating hold - the displayed rating stays at the
-    # previous snapshot's rating when the provisional score disagrees.
-    if breakdown.is_shock_day:
-        if prev is not None and prev.signal != breakdown.raw_signal:
-            updates["signal"] = prev.signal
-            updates["trend_bias"] = prev.trend_bias
-            updates["stability_label"] = "Shock day - rating held, provisional score unconfirmed"
-            updates["stability_warning"] = None
-        elif prev is None:
-            updates["stability_label"] = "Shock day - rating held, provisional score unconfirmed"
-            updates["stability_warning"] = None
-
     enriched = breakdown.model_copy(update=updates)
+    enriched, _ = _apply_shock_hold(enriched, prev)
 
     factors_json = json.dumps([f.model_dump() for f in enriched.factors])
     existing = db.scalar(

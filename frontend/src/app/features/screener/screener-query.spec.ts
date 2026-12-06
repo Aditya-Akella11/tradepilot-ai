@@ -1,9 +1,13 @@
-import { buildScreenerQueryParams, ScreenerFilters } from './screener-query';
+import {
+  buildScreenerQueryParams,
+  createPresetFilters,
+  ScreenerFilters,
+} from './screener-query';
 
 describe('buildScreenerQueryParams', () => {
   it('builds the API query from selected filters and a market-cap bucket', () => {
     const filters: ScreenerFilters = {
-      signals: ['BUY', 'WATCH'],
+      signal: 'BUY',
       trendBias: 'Bullish',
       riskLevels: ['Low', 'Moderate'],
       sector: 'Technology',
@@ -19,7 +23,7 @@ describe('buildScreenerQueryParams', () => {
     };
 
     expect(buildScreenerQueryParams(filters)).toEqual({
-      signals: 'BUY,WATCH',
+      signal: 'BUY',
       trend_bias: 'Bullish',
       risk_levels: 'Low,Moderate',
       sector: 'Technology',
@@ -37,7 +41,7 @@ describe('buildScreenerQueryParams', () => {
 
   it('omits empty and invalid optional filters while keeping pagination and sorting', () => {
     const filters: ScreenerFilters = {
-      signals: [],
+      signal: null,
       trendBias: null,
       riskLevels: [],
       sector: '',
@@ -57,6 +61,21 @@ describe('buildScreenerQueryParams', () => {
       direction: 'asc',
       page: '1',
       page_size: '25',
+    });
+  });
+
+  it('creates the single-signal filter values for every preset', () => {
+    expect(createPresetFilters('strong-buys')).toEqual({
+      signal: 'BUY',
+      riskLevels: ['Low', 'Moderate'],
+    });
+    expect(createPresetFilters('oversold-watch')).toEqual({
+      signal: 'WATCH',
+      rsiMax: 35,
+    });
+    expect(createPresetFilters('above-trend')).toEqual({
+      signal: 'BUY',
+      trendPosition: 'above_sma200',
     });
   });
 });

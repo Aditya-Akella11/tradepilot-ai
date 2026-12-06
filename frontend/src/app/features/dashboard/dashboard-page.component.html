@@ -19,6 +19,22 @@
             <p class="mt-1 text-sm text-slate-400">
               Major U.S. indexes, plain-English signals, your private watchlist, and portfolio summary.
             </p>
+            @if (auth.currentUser(); as user) {
+              <p class="mt-2 text-xs text-slate-500">
+                @if (user.previous_last_opened_at) {
+                  Last here {{ user.previous_last_opened_at | date:'medium' }}.
+                } @else {
+                  Welcome to your first dashboard visit.
+                }
+                @if (user.rating_changes_since_last_visit > 0) {
+                  {{ user.rating_changes_since_last_visit }} stock
+                  {{ user.rating_changes_since_last_visit === 1 ? 'rating has' : 'ratings have' }}
+                  changed since then.
+                } @else if (user.previous_last_opened_at) {
+                  No stock ratings have changed since then.
+                }
+              </p>
+            }
           </div>
 
           <div class="flex flex-wrap gap-2">
@@ -205,7 +221,7 @@
                 <div>
                   <h2 class="text-base font-semibold text-white">Your Watchlist</h2>
                   <p class="text-xs text-slate-400">
-                    Stocks you are only watching - no money in, no profit/loss · {{ watchlist().length }} / {{ MAX_WATCHLIST }} · Click to analyze
+                    Add your buy price for a personal model stance · {{ watchlist().length }} / {{ MAX_WATCHLIST }} · Click a ticker to analyze
                   </p>
                 </div>
               </div>
@@ -250,20 +266,16 @@
                   }
                 </div>
               </div>
-            } @else {
-              <div class="rounded-2xl border border-rose-500/35 bg-rose-500/10 p-8 text-center text-sm text-rose-200" role="alert">
-                Dashboard data is unavailable. Please refresh and try again.
-              </div>
             }
 
             <div class="mt-4 divide-y divide-slate-800/70">
-              @if (watchlistStocks().length === 0) {
+              @if (watchlist().length === 0) {
                 <div class="py-10 text-center text-sm text-slate-400">
                   Your watchlist is empty. Click &ldquo;+ Add Ticker&rdquo; above to track stocks.
                 </div>
               } @else {
-                @for (stock of watchlistStocks(); track stock.ticker) {
-                  <div class="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-1 last:pb-1">
+                @for (stock of watchlist(); track stock.ticker) {
+                  <div class="flex flex-wrap items-start justify-between gap-3 py-3 first:pt-1 last:pb-1">
                     <button
                       type="button"
                       (click)="openAnalysis(stock.ticker)"
@@ -274,45 +286,129 @@
                       </div>
                       <div class="min-w-0">
                         <div class="truncate text-sm font-semibold text-white group-hover:text-blue-300 transition">
-                          {{ stock.name }}
+                          {{ stock.name || stock.ticker }}
                         </div>
-                        <div class="truncate text-xs text-slate-400">{{ stock.sector }}</div>
+                        <div class="truncate text-xs text-slate-400">{{ stock.sector || 'Sector unavailable' }}</div>
                       </div>
                     </button>
 
-                    <div class="flex items-center gap-3">
-                      <div class="hidden sm:block">
-                        <app-signal-badge [signal]="stock.signal" />
+                    <div class="min-w-[220px] flex-1 space-y-2">
+                      <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+                        <span class="font-semibold tabular-nums text-white">
+                          @if (stock.price !== null) {
+                            ${{ stock.price | number:'1.2-2' }}
+                          } @else {
+                            Price unavailable
+                          }
+                        </span>
+                        @if (stock.change_percent !== null) {
+                          <span [class]="stock.change_percent >= 0 ? 'text-emerald-400' : 'text-rose-400'">
+                            {{ stock.change_percent >= 0 ? '▲ +' : '▼ ' }}{{ stock.change_percent | number:'1.2-2' }}%
+                          </span>
+                        }
+                        @if (stock.signal) {
+                          <app-signal-badge [signal]="stock.signal" />
+                        }
+                        @if (stock.risk_level) {
+                          <app-risk-badge [level]="stock.risk_level" />
+                        }
                       </div>
-                      <div class="text-right tabular-nums min-w-[78px]">
-                        <div class="text-sm font-semibold text-white">
-                          ${{ stock.price | number:'1.2-2' }}
+
+                      <div class="flex flex-wrap items-center gap-2 text-xs">
+                        <span class="text-slate-400">Buy price</span>
+                        @if (editingBuyPriceTicker() === stock.ticker) {
+                          <input
+                            type="number"
+                            min="0.01"
+                            step="any"
+                            aria-label="Buy price"
+                            [value]="buyPriceDraft()"
+                            (input)="onBuyPriceInput($event)"
+                            (keydown.enter)="saveBuyPrice(stock.ticker)"
+                            [disabled]="savingBuyPriceTicker() === stock.ticker"
+                            class="w-28 rounded-lg border border-slate-700 bg-[#091020] px-2 py-1 text-white focus:border-blue-500 focus:outline-none"
+                          />
+                          <span class="text-[11px] text-slate-500">Press Enter to save</span>
+                        } @else if (stock.buy_price !== null) {
+                          <button
+                            type="button"
+                            (click)="editBuyPrice(stock)"
+                            class="font-semibold tabular-nums text-slate-200 hover:text-blue-300"
+                            aria-label="Edit buy price"
+                          >
+                            ${{ stock.buy_price | number:'1.2-2' }}
+                          </button>
+                          @if (stock.pnl_percent !== null) {
+                            <span
+                              class="rounded-md border border-current/20 px-2 py-0.5 font-mono"
+                              [class]="pnlClass(stock.pnl_percent)"
+                            >
+                              {{ stock.pnl_percent > 0 ? '▲ +' : stock.pnl_percent < 0 ? '▼ ' : '• ' }}{{ stock.pnl_percent | number:'1.1-1' }}%
+                            </span>
+                          }
+                          <button
+                            type="button"
+                            title="Clear buy price"
+                            aria-label="Clear buy price"
+                            [disabled]="savingBuyPriceTicker() === stock.ticker"
+                            (click)="clearBuyPrice(stock.ticker)"
+                            class="rounded border border-slate-700 px-1.5 text-slate-400 hover:border-rose-500/40 hover:text-rose-300 disabled:opacity-50"
+                          >
+                            ×
+                          </button>
+                        } @else {
+                          <button
+                            type="button"
+                            (click)="editBuyPrice(stock)"
+                            class="text-blue-300 hover:text-blue-200"
+                          >
+                            Add buy price
+                          </button>
+                        }
+                      </div>
+
+                      @if (stock.your_call; as yourCall) {
+                        <div class="rounded-xl border border-slate-800/80 bg-[#091020] p-3">
+                          <div class="flex flex-wrap items-center gap-2">
+                            <span class="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Your call</span>
+                            <span
+                              class="rounded-full border px-2.5 py-1 text-[11px] font-semibold"
+                              [class]="yourCallClass(yourCall.stance_headline)"
+                            >
+                              {{ yourCall.stance_headline }}
+                            </span>
+                          </div>
+                          <p class="mt-1.5 text-xs leading-relaxed text-slate-300">
+                            {{ yourCall.stance_explanation }}
+                          </p>
+                          @if (yourCall.reasons.length > 0) {
+                            <p class="mt-1.5 text-[11px] leading-relaxed text-slate-500">
+                              @for (reason of yourCall.reasons; track reason; let last = $last) {
+                                {{ reason }}@if (!last) { · }
+                              }
+                            </p>
+                          }
                         </div>
-                        <div
-                          class="text-xs font-medium"
-                          [class]="stock.change >= 0 ? 'text-emerald-400' : 'text-rose-400'"
-                        >
-                          {{ stock.change_percent >= 0 ? '▲ +' : '▼ ' }}{{ stock.change_percent | number:'1.2-2' }}%
-                        </div>
-                      </div>
-                      <div class="flex items-center gap-1">
-                        <button
-                          type="button"
-                          title="Open AI Assistant"
-                          (click)="openAssistant(stock.ticker)"
-                          class="rounded-lg border border-slate-800 bg-[#091020] p-1.5 text-slate-400 hover:border-blue-500/40 hover:text-blue-300 transition cursor-pointer"
-                        >
-                          <mat-icon class="!text-sm !w-4 !h-4">smart_toy</mat-icon>
-                        </button>
-                        <button
-                          type="button"
-                          title="Remove from watchlist"
-                          (click)="removeWatch(stock.ticker)"
-                          class="rounded-lg border border-slate-800 bg-[#091020] p-1.5 text-slate-500 hover:border-rose-500/40 hover:text-rose-400 transition cursor-pointer"
-                        >
-                          <mat-icon class="!text-sm !w-4 !h-4">close</mat-icon>
-                        </button>
-                      </div>
+                      }
+                    </div>
+
+                    <div class="flex items-center gap-1">
+                      <button
+                        type="button"
+                        title="Open AI Assistant"
+                        (click)="openAssistant(stock.ticker)"
+                        class="rounded-lg border border-slate-800 bg-[#091020] p-1.5 text-slate-400 hover:border-blue-500/40 hover:text-blue-300 transition cursor-pointer"
+                      >
+                        <mat-icon class="!text-sm !w-4 !h-4">smart_toy</mat-icon>
+                      </button>
+                      <button
+                        type="button"
+                        title="Remove from watchlist"
+                        (click)="removeWatch(stock.ticker)"
+                        class="rounded-lg border border-slate-800 bg-[#091020] p-1.5 text-slate-500 hover:border-rose-500/40 hover:text-rose-400 transition cursor-pointer"
+                      >
+                        <mat-icon class="!text-sm !w-4 !h-4">close</mat-icon>
+                      </button>
                     </div>
                   </div>
                 }

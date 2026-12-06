@@ -1,10 +1,12 @@
+from datetime import datetime, timedelta, timezone
+
 from fastapi import APIRouter, Depends, HTTPException, Response, status
-from sqlalchemy import func, select, text
+from sqlalchemy import and_, func, select, text
 from sqlalchemy.orm import Session
 
 from app.config import can_use_simulator, get_allowed_domains
 from app.database import get_db
-from app.models import User
+from app.models import SignalSnapshot, User
 from app.schemas import AuthCredentials, DomainAvailabilityOut, UserOut
 from app.security import (
     clear_auth_cookie,
@@ -17,17 +19,32 @@ from app.security import (
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
+LAST_OPENED_UPDATE_INTERVAL = timedelta(minutes=60)
 SIGNUP_CLOSED_DETAIL = (
     "Signup is closed: no signup domains are configured on this server. "
     "Ask the administrator to set ALLOWED_DOMAINS in the backend .env file."
 )
 
 
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _as_utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
 def _extract_domain(email: str) -> str:
     return email.strip().lower().split("@", 1)[1]
 
 
-def _to_user_out(user: User) -> UserOut:
+def _to_user_out(
+    user: User,
+    previous_last_opened_at: datetime | None = None,
+    rating_changes_since_last_visit: int = 0,
+) -> UserOut:
     return UserOut(
         id=user.id,
         email=user.email,
@@ -35,7 +52,58 @@ def _to_user_out(user: User) -> UserOut:
         is_admin=user.is_admin,
         created_at=user.created_at,
         can_use_simulator=can_use_simulator(user.email),
+        last_opened_at=(
+            _as_utc(user.last_opened_at) if user.last_opened_at is not None else None
+        ),
+        previous_last_opened_at=(
+            _as_utc(previous_last_opened_at)
+            if previous_last_opened_at is not None
+            else None
+        ),
+        rating_changes_since_last_visit=rating_changes_since_last_visit,
     )
+
+
+def _count_rating_changes_since(db: Session, opened_at: datetime) -> int:
+    cutoff_date = _as_utc(opened_at).date()
+    recent_rows = db.execute(
+        select(SignalSnapshot.ticker, SignalSnapshot.signal)
+        .where(SignalSnapshot.bar_date > cutoff_date)
+        .order_by(SignalSnapshot.ticker, SignalSnapshot.bar_date)
+    ).all()
+    if not recent_rows:
+        return 0
+
+    tickers = {ticker for ticker, _ in recent_rows}
+    previous_dates = (
+        select(
+            SignalSnapshot.ticker.label("ticker"),
+            func.max(SignalSnapshot.bar_date).label("bar_date"),
+        )
+        .where(
+            SignalSnapshot.ticker.in_(tickers),
+            SignalSnapshot.bar_date <= cutoff_date,
+        )
+        .group_by(SignalSnapshot.ticker)
+        .subquery()
+    )
+    previous_rows = db.execute(
+        select(SignalSnapshot.ticker, SignalSnapshot.signal).join(
+            previous_dates,
+            and_(
+                SignalSnapshot.ticker == previous_dates.c.ticker,
+                SignalSnapshot.bar_date == previous_dates.c.bar_date,
+            ),
+        )
+    ).all()
+    last_signal = {ticker: signal for ticker, signal in previous_rows}
+    changes = 0
+    for ticker, signal in recent_rows:
+        previous_signal = last_signal.get(ticker)
+        if previous_signal is not None and previous_signal != signal:
+            changes += 1
+        last_signal[ticker] = signal
+    return changes
 
 
 def _domain_availability(db: Session) -> list[DomainAvailabilityOut]:
@@ -175,5 +243,30 @@ def logout(response: Response):
 
 
 @router.get("/me", response_model=UserOut)
-def me(current_user: User = Depends(get_current_user)):
-    return _to_user_out(current_user)
+def me(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    now = _as_utc(_utcnow())
+    previous_last_opened_at = (
+        _as_utc(current_user.last_opened_at)
+        if current_user.last_opened_at is not None
+        else None
+    )
+    rating_changes = (
+        _count_rating_changes_since(db, previous_last_opened_at)
+        if previous_last_opened_at is not None
+        else 0
+    )
+    if (
+        previous_last_opened_at is None
+        or now - previous_last_opened_at >= LAST_OPENED_UPDATE_INTERVAL
+    ):
+        current_user.last_opened_at = now
+        db.commit()
+        db.refresh(current_user)
+    return _to_user_out(
+        current_user,
+        previous_last_opened_at=previous_last_opened_at,
+        rating_changes_since_last_visit=rating_changes,
+    )

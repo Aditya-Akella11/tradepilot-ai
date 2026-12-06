@@ -13,6 +13,10 @@
 
 ## December 2026
 
+- Added privacy-conscious last-opened tracking. `/api/auth/me` updates the
+  timestamp at most once per 60 minutes and reports rating changes since the
+  previous visit; the dashboard displays that summary, while administrators
+  can review account creation and last-opened times in the Users table.
 - Moved the requested Angular component templates into sibling
   `.component.html` files; the component TypeScript files now hold only
   component logic and metadata.
@@ -29,11 +33,21 @@
 - Stock search reuses cached summaries, shows available stock basics while
   details load, and caches recently viewed details to avoid repeat requests.
 - Stock Analysis adds a "Your price" card that applies the current 3-6 month
-  model rating to an entered bought/considering price using the BUY, bullish
-  WATCH, HOLD, bearish WATCH, and SELL matrix across ahead/even/behind bands.
-  The price exists only in component memory, is never sent or persisted, and
+  model rating to an entered price through the shared backend stance endpoint.
+  The entered price exists only in component memory, is not persisted, and
   cannot change the seven-factor score, rating, or indicators; the card retains
   the model's risk and existing disclaimer.
+- Watchlist items can store an optional buy price (existing rows remain NULL)
+  and now show the backend's
+  personalised "Your call" stance, P/L, and reasons beside the separate model
+  rating badge. The canonical backend matrix covers BUY, bullish WATCH, HOLD,
+  bearish WATCH, and SELL across ahead/even/behind price bands. "Your call"
+  headlines are only Hold, Watch, or Sell; a BUY model rating never tells a
+  user to buy more. The Analysis page uses that same backend stance logic;
+  its entered price is only held in component memory and sent for this
+  non-persisting comparison. The interpretation stays model-framed, uses the
+  3-6 month horizon, and retains the standard disclaimer. Entered prices never
+  affect the seven-factor score, rating pipeline, or indicators.
 - The app shows a full-screen spinner while the session is initialized, avoiding
   an empty first screen.
 - Stock catalogs and market overviews use stored prices without refreshing
