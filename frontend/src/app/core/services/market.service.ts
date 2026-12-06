@@ -10,6 +10,7 @@ import {
   MarketNewsBundle,
   MarketOverview,
   PortfolioSummary,
+  ScreenerResponse,
   SimulatorResult,
   StockDetail,
   StockSummary,
@@ -79,6 +80,14 @@ export class MarketService {
     return firstValueFrom(
       this.http.get<StockSummary[]>(`${environment.apiUrl}/api/market/stocks`, {
         params: { q: normalizedQuery },
+      })
+    );
+  }
+
+  async loadScreener(params: Record<string, string>): Promise<ScreenerResponse> {
+    return firstValueFrom(
+      this.http.get<ScreenerResponse>(`${environment.apiUrl}/api/market/screener`, {
+        params,
       })
     );
   }

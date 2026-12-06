@@ -10,12 +10,7 @@ import {
   selector: 'app-signal-badge',
   standalone: true,
   imports: [CommonModule],
-  template: `
-    <span [class]="classes">
-      <span [class]="dotClass"></span>
-      {{ signal }}
-    </span>
-  `,
+  templateUrl: './signal-badge.component.html',
 })
 export class SignalBadgeComponent {
   @Input({ required: true }) signal!: SignalType;
@@ -49,11 +44,7 @@ export class SignalBadgeComponent {
 @Component({
   selector: 'app-trend-bias-badge',
   standalone: true,
-  template: `
-    <span [class]="classes">
-      {{ bias }} Signal
-    </span>
-  `,
+  templateUrl: './trend-bias-badge.component.html',
 })
 export class TrendBiasBadgeComponent {
   @Input({ required: true }) bias!: TrendBias;
@@ -71,11 +62,7 @@ export class TrendBiasBadgeComponent {
 @Component({
   selector: 'app-risk-badge',
   standalone: true,
-  template: `
-    <span [class]="classes">
-      {{ level }} Risk
-    </span>
-  `,
+  templateUrl: './risk-badge.component.html',
 })
 export class RiskBadgeComponent {
   @Input({ required: true }) level!: RiskLevel;

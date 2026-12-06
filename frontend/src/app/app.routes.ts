@@ -7,6 +7,7 @@ import { AuthPageComponent } from './features/auth/auth-page.component';
 import { DashboardPageComponent } from './features/dashboard/dashboard-page.component';
 import { NewsPageComponent } from './features/news/news-page.component';
 import { PortfolioPageComponent } from './features/portfolio/portfolio-page.component';
+import { ScreenerPageComponent } from './features/screener/screener-page.component';
 import { SimulatorPageComponent } from './features/simulator/simulator-page.component';
 
 export const routes: Routes = [
@@ -15,6 +16,7 @@ export const routes: Routes = [
   { path: 'dashboard', component: DashboardPageComponent, canActivate: [authGuard] },
   { path: 'analysis', component: StockAnalysisPageComponent, canActivate: [authGuard] },
   { path: 'analysis/:ticker', component: StockAnalysisPageComponent, canActivate: [authGuard] },
+  { path: 'screener', component: ScreenerPageComponent, canActivate: [authGuard] },
   { path: 'assistant', component: AssistantPageComponent, canActivate: [authGuard] },
   { path: 'portfolio', component: PortfolioPageComponent, canActivate: [authGuard] },
   { path: 'news', component: NewsPageComponent, canActivate: [authGuard] },

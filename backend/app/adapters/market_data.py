@@ -77,6 +77,7 @@ class CompanyProfileData:
     exchange: str = ""
     currency: str = ""
     web_url: str = ""
+    market_cap_billions: float | None = None
 
 
 @dataclass
@@ -358,6 +359,12 @@ class FinnhubAdapter:
             exchange=str(data.get("exchange") or ""),
             currency=str(data.get("currency") or ""),
             web_url=str(data.get("weburl") or ""),
+            market_cap_billions=(
+                float(data["marketCapitalization"]) / 1_000
+                if data.get("marketCapitalization") is not None
+                and float(data["marketCapitalization"]) > 0
+                else None
+            ),
         )
 
     def fetch_intraday_candles(self, ticker: str, day: date) -> list[IntradayCandleData]:

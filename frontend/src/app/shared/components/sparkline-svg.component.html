@@ -1,0 +1,20 @@
+
+    <svg
+      [attr.viewBox]="'0 0 120 ' + height"
+      class="w-full overflow-visible"
+      [style.height.px]="height"
+      preserveAspectRatio="none"
+      aria-hidden="true"
+    >
+      <polygon [attr.points]="areaPoints" [attr.fill]="fillColor" />
+      <polyline
+        fill="none"
+        [attr.stroke]="strokeColor"
+        stroke-width="2"
+        vector-effect="non-scaling-stroke"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        [attr.points]="linePoints"
+      />
+    </svg>
+  

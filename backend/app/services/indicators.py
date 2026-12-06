@@ -251,7 +251,11 @@ def explain_volume(latest_vol: int, avg_vol: int) -> IndicatorExplanationOut:
     )
 
 
-def compute_indicators_from_bars(bars: list[PriceBarDaily]) -> TechnicalIndicatorsOut:
+def compute_indicators_from_bars(
+    bars: list[PriceBarDaily],
+    *,
+    include_series: bool = True,
+) -> TechnicalIndicatorsOut:
     closes = [float(b.close) for b in bars]
     sma20 = calculate_sma(closes, 20)
     sma50 = calculate_sma(closes, 50)
@@ -259,34 +263,37 @@ def compute_indicators_from_bars(bars: list[PriceBarDaily]) -> TechnicalIndicato
     rsi14 = calculate_rsi(closes, 14)
     macd_line, macd_sig, macd_hist = calculate_macd(closes)
 
-    series = [
-        IndicatorSeriesPointOut(
-            date=b.date,
-            close=float(b.close),
-            sma20=sma20[i],
-            sma50=sma50[i],
-            rsi14=rsi14[i],
-            macd=macd_line[i],
-            macd_signal=macd_sig[i],
-            macd_histogram=macd_hist[i],
-            volume=int(b.volume),
-        )
-        for i, b in enumerate(bars)
-    ]
-
-    last = series[-1]
+    series = (
+        [
+            IndicatorSeriesPointOut(
+                date=b.date,
+                close=float(b.close),
+                sma20=sma20[i],
+                sma50=sma50[i],
+                rsi14=rsi14[i],
+                macd=macd_line[i],
+                macd_signal=macd_sig[i],
+                macd_histogram=macd_hist[i],
+                volume=int(b.volume),
+            )
+            for i, b in enumerate(bars)
+        ]
+        if include_series
+        else []
+    )
+    latest_close = closes[-1]
     recent20 = bars[-20:] if len(bars) >= 20 else bars
     avg_vol20 = int(round(sum(int(b.volume) for b in recent20) / max(1, len(recent20))))
 
-    latest_rsi = float(last.rsi14 if last.rsi14 is not None else 50.0)
-    latest_macd = float(last.macd if last.macd is not None else 0.0)
-    latest_sig = float(last.macd_signal if last.macd_signal is not None else 0.0)
-    latest_hist = float(last.macd_histogram if last.macd_histogram is not None else 0.0)
-    latest_sma20 = float(last.sma20 if last.sma20 is not None else last.close)
-    latest_sma50 = float(last.sma50 if last.sma50 is not None else last.close)
+    latest_rsi = float(rsi14[-1] if rsi14[-1] is not None else 50.0)
+    latest_macd = float(macd_line[-1] if macd_line[-1] is not None else 0.0)
+    latest_sig = float(macd_sig[-1] if macd_sig[-1] is not None else 0.0)
+    latest_hist = float(macd_hist[-1] if macd_hist[-1] is not None else 0.0)
+    latest_sma20 = float(sma20[-1] if sma20[-1] is not None else latest_close)
+    latest_sma50 = float(sma50[-1] if sma50[-1] is not None else latest_close)
     _sma200_val = sma200_series[-1] if sma200_series else None
     latest_sma200 = float(_sma200_val) if _sma200_val is not None else latest_sma50
-    latest_vol = int(last.volume)
+    latest_vol = int(bars[-1].volume)
 
     return TechnicalIndicatorsOut(
         latest_rsi14=latest_rsi,
@@ -300,7 +307,9 @@ def compute_indicators_from_bars(bars: list[PriceBarDaily]) -> TechnicalIndicato
         avg_volume20=avg_vol20,
         rsi_explanation=explain_rsi(latest_rsi),
         macd_explanation=explain_macd(latest_macd, latest_sig, latest_hist),
-        moving_averages_explanation=explain_moving_averages(last.close, latest_sma20, latest_sma50),
+        moving_averages_explanation=explain_moving_averages(
+            latest_close, latest_sma20, latest_sma50
+        ),
         volume_explanation=explain_volume(latest_vol, avg_vol20),
         series=series,
     )

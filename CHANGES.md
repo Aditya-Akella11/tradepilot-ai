@@ -8,18 +8,22 @@
 
 ## Previous GitHub Pages deployment (retired)
 
-- Frontend API URLs now use environment files: local development defaults to
-  relative `/api` requests, while production uses the Render backend URL.
-- Angular's production configuration replaces `environment.ts` with
-  `environment.prod.ts`.
-- Added a GitHub Pages workflow that builds with the `/tradepilot-ai/` base
-  href and copies `index.html` to `404.html` for SPA routes and refreshes.
-- Backend deployment remains configuration-only: set Render
-  `CORS_ORIGINS=https://aditya-akella11.github.io`, `COOKIE_SECURE=true`, and
-  `COOKIE_SAMESITE=none`.
+- The GitHub Pages copy and its deployment workflow have been retired. The
+  current UI is the Render Static Site described above.
 
 ## December 2026
 
+- Moved the requested Angular component templates into sibling
+  `.component.html` files; the component TypeScript files now hold only
+  component logic and metadata.
+- Removed the GitHub Pages workflow and added a weekday 23:30 UTC nightly
+  price-fetch workflow with manual dispatch. Provider credentials and the
+  database URL are read from GitHub Actions secrets.
+- Added the Stock Screener page and `/api/market/screener` endpoint. It filters
+  and sorts stored stock profiles and daily bars, reuses the app's indicator
+  and rating calculations, and never fetches provider data or fills ticker
+  history during a screener request. Numeric market-cap values are stored in
+  billions for server-side filters and sorting.
 - The seed ticker universe now includes the S&P 500 component symbols alongside
   the Dow 30, Nasdaq-100, and original TradePilot tickers.
 - Stock search reuses cached summaries, shows available stock basics while

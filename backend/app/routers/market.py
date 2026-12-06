@@ -10,6 +10,7 @@ from app.schemas import (
     MarketNewsBundleOut,
     IntradayOut,
     MarketOverviewOut,
+    ScreenerResponseOut,
     StockDetailOut,
     StockSummaryOut,
 )
@@ -22,8 +23,30 @@ from app.services.market_service import (
     get_market_overview,
     get_stock_detail,
 )
+from app.services.screener_service import get_stock_screener
 
 router = APIRouter(prefix="/api/market", tags=["market"])
+
+
+def _parse_filter_values(
+    raw: str | None,
+    *,
+    allowed: set[str],
+    label: str,
+    uppercase: bool = False,
+) -> set[str]:
+    if not raw:
+        return set()
+    values = {part.strip() for part in raw.split(",") if part.strip()}
+    if uppercase:
+        values = {value.upper() for value in values}
+    invalid = values - allowed
+    if invalid:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Invalid {label}: {', '.join(sorted(invalid))}",
+        )
+    return values
 
 
 @router.get("/overview", response_model=MarketOverviewOut)
@@ -32,6 +55,74 @@ def market_overview(
     _: User = Depends(get_current_user),
 ):
     return get_market_overview(db)
+
+
+@router.get("/screener", response_model=ScreenerResponseOut)
+def stock_screener(
+    signals: str | None = Query(default=None, max_length=64),
+    trend_bias: str | None = Query(default=None, max_length=32),
+    risk_levels: str | None = Query(default=None, max_length=64),
+    sector: str | None = Query(default=None, max_length=120),
+    min_market_cap: float | None = Query(default=None),
+    max_market_cap: float | None = Query(default=None),
+    rsi_min: float | None = Query(default=None, ge=0, le=100),
+    rsi_max: float | None = Query(default=None, ge=0, le=100),
+    trend_position: str | None = Query(default=None),
+    q: str = Query(default="", max_length=60),
+    sort: str = Query(default="score"),
+    direction: str = Query(default="desc"),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=25, ge=1, le=100),
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+):
+    allowed_sorts = {
+        "score", "change_percent", "market_cap", "price", "ticker",
+        "rsi", "price_vs_sma200_percent",
+    }
+    allowed_directions = {"asc", "desc"}
+    allowed_positions = {"above_sma200", "below_sma200"}
+    if sort not in allowed_sorts:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Invalid sort: {sort}",
+        )
+    if direction not in allowed_directions:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Invalid direction: {direction}",
+        )
+    if trend_position is not None and trend_position not in allowed_positions:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Invalid trend_position: {trend_position}",
+        )
+
+    return get_stock_screener(
+        db,
+        signals=_parse_filter_values(
+            signals, allowed={"BUY", "WATCH", "HOLD", "SELL"},
+            label="signals", uppercase=True,
+        ),
+        trend_bias=_parse_filter_values(
+            trend_bias, allowed={"Bullish", "Neutral", "Bearish"}, label="trend_bias"
+        ),
+        risk_levels=_parse_filter_values(
+            risk_levels, allowed={"Low", "Moderate", "Elevated", "High"},
+            label="risk_levels",
+        ),
+        sector=sector,
+        min_market_cap=min_market_cap,
+        max_market_cap=max_market_cap,
+        rsi_min=rsi_min,
+        rsi_max=rsi_max,
+        trend_position=trend_position,
+        q=q,
+        sort=sort,
+        direction=direction,
+        page=page,
+        page_size=page_size,
+    )
 
 
 @router.get("/stocks", response_model=list[StockSummaryOut])

@@ -120,6 +120,7 @@ class StockProfile(Base):
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     sector: Mapped[str] = mapped_column(String(120), nullable=False)
     market_cap: Mapped[str] = mapped_column(String(32), nullable=False)
+    market_cap_billions: Mapped[float | None] = mapped_column(Float, nullable=True)
     pe_ratio: Mapped[str] = mapped_column(String(32), nullable=False)
     dividend_yield: Mapped[str] = mapped_column(String(32), nullable=False)
     exchange: Mapped[str] = mapped_column(String(120), nullable=False, default="")

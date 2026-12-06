@@ -8,6 +8,8 @@ a brokerage and does not place trades.
 
 - Stock analysis with historical charts, indicator explanations, and
   transparent ratings.
+- A stock screener for filtering the full seeded universe by model signal,
+  risk, sector, market capitalisation, RSI, and long-term trend.
 - On-demand loading for individual ticker details.
 - Personal watchlists and portfolios.
 - Market news, economic events, and a historical signal simulator.

@@ -95,26 +95,7 @@ function baseChartOptions(height: number) {
 @Component({
   selector: 'app-sparkline-svg',
   standalone: true,
-  template: `
-    <svg
-      [attr.viewBox]="'0 0 120 ' + height"
-      class="w-full overflow-visible"
-      [style.height.px]="height"
-      preserveAspectRatio="none"
-      aria-hidden="true"
-    >
-      <polygon [attr.points]="areaPoints" [attr.fill]="fillColor" />
-      <polyline
-        fill="none"
-        [attr.stroke]="strokeColor"
-        stroke-width="2"
-        vector-effect="non-scaling-stroke"
-        stroke-linecap="round"
-        stroke-linejoin="round"
-        [attr.points]="linePoints"
-      />
-    </svg>
-  `,
+  templateUrl: './sparkline-svg.component.html',
 })
 export class SparklineSvgComponent {
   @Input({ required: true }) data: number[] = [];
@@ -156,34 +137,7 @@ export class SparklineSvgComponent {
   selector: 'app-price-lightweight-chart',
   standalone: true,
   imports: [CommonModule],
-  template: `
-    <div class="space-y-2.5">
-      <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800/80 bg-[#091020] px-3 py-2 text-xs tabular-nums">
-        <div class="flex flex-wrap items-center gap-x-4 gap-y-1">
-          <span class="font-medium text-slate-300">{{ hoverInfo().date }}</span>
-          <span class="text-slate-400">
-            Close: <strong class="text-white">\${{ hoverInfo().close.toFixed(2) }}</strong>
-          </span>
-          @if (showSma20 && hoverInfo().sma20 !== null) {
-            <span class="text-blue-400">
-              20D Avg: <strong>\${{ hoverInfo().sma20!.toFixed(2) }}</strong>
-            </span>
-          }
-          @if (showSma50 && hoverInfo().sma50 !== null) {
-            <span class="text-amber-400">
-              50D Avg: <strong>\${{ hoverInfo().sma50!.toFixed(2) }}</strong>
-            </span>
-          }
-        </div>
-        <span class="text-[11px] text-slate-400">TradingView Lightweight Charts</span>
-      </div>
-
-      <div
-        #chartContainer
-        class="w-full overflow-hidden rounded-xl border border-slate-800/80 bg-[#091020]"
-      ></div>
-    </div>
-  `,
+  templateUrl: './price-lightweight-chart.component.html',
 })
 export class PriceLightweightChartComponent
   implements AfterViewInit, OnChanges, OnDestroy
@@ -388,12 +342,7 @@ export class PriceLightweightChartComponent
 @Component({
   selector: 'app-indicator-lightweight-chart',
   standalone: true,
-  template: `
-    <div
-      #chartContainer
-      class="w-full overflow-hidden rounded-xl border border-slate-800/80 bg-[#091020]"
-    ></div>
-  `,
+  templateUrl: './indicator-lightweight-chart.component.html',
 })
 export class IndicatorLightweightChartComponent
   implements AfterViewInit, OnChanges, OnDestroy
@@ -548,31 +497,7 @@ export class IndicatorLightweightChartComponent
 @Component({
   selector: 'app-intraday-trend-chart',
   standalone: true,
-  template: `
-    <div class="space-y-2.5">
-      <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
-        <div class="flex flex-wrap items-center gap-4">
-          <span class="inline-flex items-center gap-1.5 text-slate-300">
-            <span class="h-2 w-2 rounded-full bg-blue-400"></span>
-            S&amp;P 500
-          </span>
-          <span class="inline-flex items-center gap-1.5 text-slate-300">
-            <span class="h-2 w-2 rounded-full bg-emerald-400"></span>
-            Nasdaq
-          </span>
-          <span class="inline-flex items-center gap-1.5 text-slate-300">
-            <span class="h-2 w-2 rounded-full bg-amber-400"></span>
-            Dow
-          </span>
-        </div>
-        <span class="text-[11px] text-slate-400">Index Proxy ETFs - Recent Daily Closes (%)</span>
-      </div>
-      <div
-        #chartContainer
-        class="w-full overflow-hidden rounded-xl border border-slate-800/80 bg-[#091020]"
-      ></div>
-    </div>
-  `,
+  templateUrl: './intraday-trend-chart.component.html',
 })
 export class IntradayTrendChartComponent
   implements AfterViewInit, OnChanges, OnDestroy

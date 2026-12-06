@@ -131,6 +131,20 @@ export interface StockSummary {
   latest_bar_date: string;
 }
 
+export interface ScreenerStock extends StockSummary {
+  score: number;
+  rsi: number;
+  price_vs_sma200_percent: number | null;
+}
+
+export interface ScreenerResponse {
+  total: number;
+  page: number;
+  page_size: number;
+  items: ScreenerStock[];
+  sectors: string[];
+}
+
 export interface SignalFactor {
   indicator: string;
   reading: string;

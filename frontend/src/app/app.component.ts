@@ -18,6 +18,7 @@ export class AppComponent {
   readonly navItems = [
     { path: '/dashboard', label: 'Dashboard', icon: 'dashboard' },
     { path: '/analysis', label: 'Stock Analysis', icon: 'show_chart' },
+    { path: '/screener', label: 'Screener', icon: 'filter_list' },
     { path: '/assistant', label: 'AI Assistant', icon: 'smart_toy' },
     { path: '/portfolio', label: 'My Portfolio', icon: 'account_balance_wallet' },
     { path: '/news', label: 'Market News', icon: 'newspaper' },

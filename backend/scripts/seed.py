@@ -87,7 +87,9 @@ def seed_market_data(db: Session) -> dict[str, int]:
                 data = adapter.fetch_company_profile(ticker)
                 db.add(StockProfile(
                     ticker=ticker, name=data.name, sector=data.sector,
-                    market_cap=data.market_cap, pe_ratio=data.pe_ratio,
+                    market_cap=data.market_cap,
+                    market_cap_billions=data.market_cap_billions,
+                    pe_ratio=data.pe_ratio,
                     dividend_yield=data.dividend_yield, exchange=data.exchange,
                     currency=data.currency, web_url=data.web_url,
                 ))

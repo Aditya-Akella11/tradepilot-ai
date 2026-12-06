@@ -221,6 +221,20 @@ class StockSummaryOut(BaseModel):
     latest_bar_date: date
 
 
+class ScreenerStockOut(StockSummaryOut):
+    score: int
+    rsi: float
+    price_vs_sma200_percent: float | None
+
+
+class ScreenerResponseOut(BaseModel):
+    total: int
+    page: int
+    page_size: int
+    items: list[ScreenerStockOut]
+    sectors: list[str]
+
+
 class StockDetailOut(StockSummaryOut):
     ai_summary: str
     key_bullish_points: list[str]

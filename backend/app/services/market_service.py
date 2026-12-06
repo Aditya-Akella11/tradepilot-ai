@@ -40,7 +40,6 @@ from app.services.indicators import (
     derive_key_points,
     derive_opportunities,
     derive_risk_warnings,
-    derive_signal_and_risk,
     derive_signal_breakdown,
 )
 
@@ -269,6 +268,7 @@ def ensure_stock_profile(db: Session, ticker: str) -> StockProfile:
             name=profile_data.name,
             sector=profile_data.sector,
             market_cap=profile_data.market_cap,
+            market_cap_billions=profile_data.market_cap_billions,
             pe_ratio=profile_data.pe_ratio,
             dividend_yield=profile_data.dividend_yield,
             exchange=profile_data.exchange,
@@ -293,10 +293,13 @@ def _summary_from_bars(
     profile: StockProfile,
     bars: list[PriceBarDaily],
     data_source: DataSourceBadge,
+    *,
+    indicators=None,
+    breakdown=None,
 ) -> StockSummaryOut | None:
     if not bars:
         return None
-    indicators = compute_indicators_from_bars(bars)
+    indicators = indicators or compute_indicators_from_bars(bars)
     latest = bars[-1]
     prev = bars[-2] if len(bars) >= 2 else latest
     price = float(latest.close)
@@ -308,7 +311,9 @@ def _summary_from_bars(
     recent_252 = bars[-252:]
     week52_high = round(max(float(b.high) for b in recent_252), 2)
     week52_low = round(min(float(b.low) for b in recent_252), 2)
-    signal, trend_bias, confidence, risk_level = derive_signal_and_risk(price, indicators, bars)
+    breakdown = breakdown or derive_signal_breakdown(
+        price, indicators, bars, latest.date, with_shock_hold=False
+    )
     return StockSummaryOut(
         ticker=profile.ticker,
         name=profile.name,
@@ -322,11 +327,13 @@ def _summary_from_bars(
         dividend_yield=profile.dividend_yield,
         week52_high=week52_high,
         week52_low=week52_low,
-        signal=signal,  # type: ignore[arg-type]
-        trend_bias=trend_bias,  # type: ignore[arg-type]
-        confidence_score=confidence,
-        risk_level=risk_level,  # type: ignore[arg-type]
-        beginner_one_liner=derive_beginner_one_liner(profile.ticker, price, indicators, signal, trend_bias),
+        signal=breakdown.signal,
+        trend_bias=breakdown.trend_bias,
+        confidence_score=breakdown.confidence_score,
+        risk_level=breakdown.risk_level,
+        beginner_one_liner=derive_beginner_one_liner(
+            profile.ticker, price, indicators, breakdown.signal, breakdown.trend_bias
+        ),
         data_source=data_source,
         data_source_label=_source_label(data_source),
         latest_bar_date=latest.date,
