@@ -13,6 +13,11 @@
 
 ## December 2026
 
+- Capped summary and list-history reads to the latest 260 trading bars per
+  ticker using a single window-function query and only indicator-required
+  columns. This reduces memory use for the 500+ ticker universe on Render's
+  512 MB free instance; single-stock chart history remains unchanged. Screener
+  and overview requests now log their loaded bar-row counts.
 - Added privacy-conscious last-opened tracking. `/api/auth/me` updates the
   timestamp at most once per 60 minutes and reports rating changes since the
   previous visit; the dashboard displays that summary, while administrators

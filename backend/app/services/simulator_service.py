@@ -19,12 +19,12 @@ from datetime import date
 
 from sqlalchemy.orm import Session
 
-from app.models import PriceBarDaily
 from app.schemas import ForwardOutcomeOut, ScoreTrendPointOut, SimulatorOut
 from app.services.indicators import compute_indicators_from_bars, derive_signal_breakdown
 from app.services.market_service import (
+    PriceBarRow,
     TickerNotFoundError,
-    _load_bars,
+    _load_chart_bars,
     ensure_stock_profile,
     ensure_ticker_bars_up_to_today,
     is_valid_ticker_format,
@@ -62,7 +62,7 @@ class SimulatorInsufficientHistory(Exception):
 
 
 def _market_shock_as_of(
-    proxy_bars: list[list[PriceBarDaily]], as_of: date
+    proxy_bars: list[list[PriceBarRow]], as_of: date
 ) -> tuple[bool, float | None]:
     """Point-in-time broad-market shock check from stored SPY/QQQ bars
     sliced at as_of (same >= 3% rule as the live shock protection)."""
@@ -82,7 +82,7 @@ def _market_shock_as_of(
 
 
 def _forward_outcomes(
-    bars: list[PriceBarDaily], base_idx: int, base_close: float
+    bars: list[PriceBarRow], base_idx: int, base_close: float
 ) -> list[ForwardOutcomeOut]:
     """Real forward returns from stored bars; horizons whose future bar
     is not stored yet are omitted, never estimated."""
@@ -136,8 +136,8 @@ def simulate_stock(db: Session, ticker: str, requested_date: date) -> SimulatorO
     if len(history) < MIN_BARS:
         raise SimulatorInsufficientHistory(norm, len(history), as_of)
 
-    spy_bars = _load_bars(db, "SPY")
-    qqq_bars = _load_bars(db, "QQQ")
+    spy_bars = _load_chart_bars(db, "SPY")
+    qqq_bars = _load_chart_bars(db, "QQQ")
     market_shock, market_move = _market_shock_as_of([spy_bars, qqq_bars], as_of)
 
     # Walk the last up to 11 trading days ending at as_of, recomputing

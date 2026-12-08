@@ -1,13 +1,14 @@
-from collections import defaultdict
+import logging
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.models import PriceBarDaily, SignalSnapshot, StockProfile
+from app.models import SignalSnapshot, StockProfile
 from app.schemas import ScreenerResponseOut, ScreenerStockOut
 from app.services.indicators import compute_indicators_from_bars, derive_signal_breakdown
-from app.services.market_service import _summary_from_bars
+from app.services.market_service import _load_bars_for_tickers, _summary_from_bars
 
+logger = logging.getLogger(__name__)
 
 def get_stock_screener(
     db: Session,
@@ -52,18 +53,18 @@ def get_stock_screener(
         ]
     tickers = [profile.ticker for profile in profiles]
     if not tickers:
+        logger.info("Screener loaded 0 bar rows across 0 tickers")
         return ScreenerResponseOut(
             total=0, page=page, page_size=page_size, items=[], sectors=sectors
         )
 
-    bars_by_ticker: dict[str, list[PriceBarDaily]] = defaultdict(list)
-    bars = db.scalars(
-        select(PriceBarDaily)
-        .where(PriceBarDaily.ticker.in_(tickers))
-        .order_by(PriceBarDaily.ticker.asc(), PriceBarDaily.date.asc())
-    ).all()
-    for bar in bars:
-        bars_by_ticker[bar.ticker].append(bar)
+    bars_by_ticker = _load_bars_for_tickers(db, tickers)
+    loaded_bar_rows = sum(len(ticker_bars) for ticker_bars in bars_by_ticker.values())
+    logger.info(
+        "Screener loaded %d bar rows across %d tickers",
+        loaded_bar_rows,
+        len(bars_by_ticker),
+    )
 
     latest_snapshot_dates = (
         select(
