@@ -1,40 +1,9 @@
-# TradePilot AI - one small VPS deployment (2 vCPU / 4 GB is plenty).
-#
-# Services on ONE server:
-#   frontend  - Angular built and served by nginx, /api proxied to backend
-#   backend   - Python FastAPI (runs Alembic migrations on start)
-#   db        - PostgreSQL 16 (only reachable inside this compose network)
-#   redis     - optional, only used for the short live-quote cache
-#
-# Usage:
-#   cp backend/.env.example backend/.env   # fill in keys + a real DB password is NOT needed here:
-#                                          # when using the compose db, set DATABASE_URL to
-#                                          # postgresql+psycopg://tradepilot:<POSTGRES_PASSWORD>@db:5432/tradepilot_db
-#   docker compose up -d --build
-#   docker compose exec backend python -m scripts.seed        # domains + real profiles/history (needs API keys)
-#   docker compose exec backend python -m scripts.fetch_daily # nightly job, also schedulable (see below)
-#
-# Nightly updates (primary mechanism): schedule the fetch_daily script after
-# the U.S. market close. On the VPS host, e.g. with cron:
-#   30 18 * * 1-5  cd /opt/tradepilot && docker compose exec -T backend python -m scripts.fetch_daily >> /var/log/tradepilot-fetch.log 2>&1
-# (18:30 server time - set the VPS timezone to America/New_York, or convert.)
-# An optional compose-based alternative is the commented "fetcher" service at
-# the bottom of this file (opt-in profile, off by default).
-#
-# For HTTPS in production, put Caddy (or nginx + certbot) in front of the
-# frontend port, or terminate TLS at your VPS provider. Set COOKIE_SECURE=true
-# in backend/.env once HTTPS is live.
-#
-# To use Supabase instead of the compose db: delete/ignore the db service and
-# set DATABASE_URL in backend/.env to the Supabase connection string
-# (see backend/.env.example).
-
 services:
   db:
     image: postgres:16-alpine
     environment:
       POSTGRES_USER: tradepilot
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-tradepilot_pass}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
       POSTGRES_DB: tradepilot_db
     volumes:
       - pgdata:/var/lib/postgresql/data
@@ -53,8 +22,6 @@ services:
     build: ./backend
     env_file: ./backend/.env
     environment:
-      # Inside compose, the database is the "db" service (ignored if
-      # backend/.env already sets DATABASE_URL, e.g. for Supabase).
       REDIS_URL: redis://redis:6379/0
     depends_on:
       db:
@@ -70,21 +37,6 @@ services:
     depends_on:
       - backend
     restart: unless-stopped
-
-  # Optional nightly fetcher (opt-in): runs fetch_daily once a day in a loop.
-  # Enable with: docker compose --profile nightly up -d fetcher
-  # The host-cron example above is the recommended primary mechanism; do not
-  # run both at once (they are idempotent, but one scheduler is enough).
-  # fetcher:
-  #   build: ./backend
-  #   env_file: ./backend/.env
-  #   profiles: ["nightly"]
-  #   depends_on:
-  #     db:
-  #       condition: service_healthy
-  #   command: >
-  #     sh -c "while true; do python -m scripts.fetch_daily; sleep 86400; done"
-  #   restart: unless-stopped
 
 volumes:
   pgdata:

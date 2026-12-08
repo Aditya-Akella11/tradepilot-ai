@@ -40,7 +40,7 @@ def test_database_first_historical_cutoff_and_fetch_once(client, db_session_fact
         logs = list(db.scalars(select(ApiFetchLog).where(ApiFetchLog.ticker == "AAPL")).all())
         assert len(logs) == 1
         assert logs[0].bars_saved == 1
-        assert logs[0].adapter_name == "test_fake_adapter"
+        assert logs[0].adapter_name == "history"
 
     # Second fetch: served strictly from DB, no extra adapter call
     calls_before = fake_adapter.bars_calls

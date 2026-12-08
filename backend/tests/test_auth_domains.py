@@ -18,7 +18,7 @@ def _table_names(db) -> set[str]:
 def test_disallowed_domain_rejected(client):
     res = client.post(
         "/api/auth/signup",
-        json={"email": "hacker@gmail.com", "password": "Password123!"},
+        json={"email": "hacker@unknown.example", "password": "Password123!"},
     )
     assert res.status_code == 403
     assert res.json()["detail"] == "This email domain is not allowed."

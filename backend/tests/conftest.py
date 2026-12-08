@@ -17,7 +17,7 @@ from sqlalchemy.pool import StaticPool
 from app.adapters.market_data import (
     CompanyProfileData,
     DailyBarData,
-    ProviderRequestError,
+    MarketDataRequestError,
     QuoteData,
 )
 from app.database import Base, get_db
@@ -32,7 +32,7 @@ class FakeAdapter:
     """Deterministic test double for the live composite adapter."""
 
     name = "test_fake_adapter"
-    last_bars_provider = "test_fake_adapter"
+    last_bars_provider = "history"
     bars_calls: int = 0
     profile_calls: int = 0
 
@@ -55,7 +55,7 @@ class FakeAdapter:
         FakeAdapter.profile_calls += 1
         t = ticker.upper()
         if t not in FAKE_VALID_TICKERS:
-            raise ProviderRequestError(f"no profile for {t}")
+            raise MarketDataRequestError(f"no profile for {t}")
         return CompanyProfileData(
             ticker=t, name=f"{t} Test Corp", sector="Technology",
             market_cap="$1.0B", pe_ratio="20.0x", dividend_yield="0.50%",
@@ -65,7 +65,7 @@ class FakeAdapter:
     def fetch_quote(self, ticker):
         t = ticker.upper()
         if t not in FAKE_VALID_TICKERS:
-            raise ProviderRequestError(f"no quote for {t}")
+            raise MarketDataRequestError(f"no quote for {t}")
         return QuoteData(ticker=t, price=150.0, change=1.0, change_percent=0.67,
                          high=151.0, low=149.0, open=150.0, previous_close=149.0)
 

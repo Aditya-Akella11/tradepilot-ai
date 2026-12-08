@@ -1,25 +1,7 @@
-"""
-Seed script for TradePilot AI.
+"""Seed stock profiles and daily bars from real configured market-data providers.
 
-What it seeds: market data only (stock profiles + historical daily bars).
-
-Signup domains are NOT seeded and are never stored in the database: the
-running API reads the allowlist at runtime from the ALLOWED_DOMAINS
-variable in backend/.env (format "example.com:2,example.org:1"). If that
-variable is empty, signup is closed. No user accounts are seeded either:
-people sign up themselves with an allowlisted email, and an admin is
-created afterwards by promoting an account directly in the database
-(UPDATE users SET is_admin = true WHERE email = '...').
-
-When run as a script (python -m scripts.seed), stock profiles and
-historical daily bars are fetched from the REAL providers:
-   - Finnhub: company profiles for the ticker universe.
-   - Tiingo (fallback Massive): daily bars from HISTORY_START_DATE up to
-     the 2026-11-30 historical cutoff, stored in price_bars_daily.
-   Index proxy ETFs (SPY, QQQ, DIA) get bars too (no profile rows), so the
-   dashboard index cards work from stored data.
-   Real API keys must be set in backend/.env or this step fails with a
-   clear configuration error - nothing is invented.
+Signup domains are configured through ALLOWED_DOMAINS and are never stored in
+the database. No synthetic market data is generated.
 """
 
 from datetime import date, timedelta
@@ -37,9 +19,7 @@ from app.services.market_service import _save_bars_idempotent
 HISTORICAL_CUTOFF = date(2026, 11, 30)
 
 DOMAINS_ENV_ONLY_NOTE = (
-    "Signup domains come from the ALLOWED_DOMAINS variable in backend/.env "
-    "and are read by the API at runtime - they are never stored in the "
-    "database, so there are no domains to seed."
+    "Signup domains come from ALLOWED_DOMAINS and are never stored in the database."
 )
 
 
@@ -59,16 +39,7 @@ def _fully_seeded(db: Session, ticker: str) -> bool:
 
 
 def seed_market_data(db: Session) -> dict[str, int]:
-    """Fetch real profiles (Finnhub) and real historical bars (Tiingo/Massive).
-
-    Resumable + rate-limit aware:
-    - Tickers already fully seeded in price_bars_daily are skipped.
-    - On a 429 / rate-limit response it backs off briefly, then stops
-      cleanly and reports completed vs remaining tickers, so re-running the
-      script later picks up exactly where it left off. Free provider tiers
-      cannot seed the whole universe in one run.
-    """
-    from app.adapters.market_data import ProviderRequestError
+    """Fetch real profiles and historical bars; skip tickers already seeded."""
     from app.models import PriceBarDaily  # noqa: F401  (used by _fully_seeded)
     settings = get_settings()
     adapter = get_market_data_adapter()
