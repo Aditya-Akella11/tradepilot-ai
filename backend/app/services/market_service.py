@@ -1,9 +1,11 @@
 import json
+import logging
 import re
 from datetime import date, datetime, time, timedelta
+from typing import Iterable, NamedTuple, Sequence
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
@@ -43,6 +45,93 @@ from app.services.indicators import (
     derive_risk_warnings,
     derive_signal_breakdown,
 )
+
+logger = logging.getLogger(__name__)
+SUMMARY_BAR_LIMIT = 260
+
+
+class PriceBarRow(NamedTuple):
+    ticker: str
+    date: date
+    open: float
+    high: float
+    low: float
+    close: float
+    volume: int
+
+
+def _bar_from_row(row) -> PriceBarRow:
+    return PriceBarRow(
+        ticker=row.ticker,
+        date=row.date,
+        open=row.open,
+        high=row.high,
+        low=row.low,
+        close=row.close,
+        volume=row.volume,
+    )
+
+
+def _load_bars_for_tickers(
+    db: Session,
+    tickers: Iterable[str],
+) -> dict[str, list[PriceBarRow]]:
+    ticker_list = list(dict.fromkeys(tickers))
+    if not ticker_list:
+        return {}
+
+    ranked_bars = (
+        select(
+            PriceBarDaily.ticker.label("ticker"),
+            PriceBarDaily.date.label("date"),
+            PriceBarDaily.open.label("open"),
+            PriceBarDaily.high.label("high"),
+            PriceBarDaily.low.label("low"),
+            PriceBarDaily.close.label("close"),
+            PriceBarDaily.volume.label("volume"),
+            func.row_number().over(
+                partition_by=PriceBarDaily.ticker,
+                order_by=PriceBarDaily.date.desc(),
+            ).label("row_number"),
+        )
+        .where(PriceBarDaily.ticker.in_(ticker_list))
+        .subquery()
+    )
+    rows = db.execute(
+        select(
+            ranked_bars.c.ticker,
+            ranked_bars.c.date,
+            ranked_bars.c.open,
+            ranked_bars.c.high,
+            ranked_bars.c.low,
+            ranked_bars.c.close,
+            ranked_bars.c.volume,
+        )
+        .where(ranked_bars.c.row_number <= SUMMARY_BAR_LIMIT)
+        .order_by(ranked_bars.c.ticker.asc(), ranked_bars.c.date.asc())
+    ).all()
+    bars_by_ticker: dict[str, list[PriceBarRow]] = {}
+    for row in rows:
+        bars_by_ticker.setdefault(row.ticker, []).append(_bar_from_row(row))
+    return bars_by_ticker
+
+
+def _load_chart_bars(db: Session, ticker: str) -> list[PriceBarRow]:
+    rows = db.execute(
+        select(
+            PriceBarDaily.ticker,
+            PriceBarDaily.date,
+            PriceBarDaily.open,
+            PriceBarDaily.high,
+            PriceBarDaily.low,
+            PriceBarDaily.close,
+            PriceBarDaily.volume,
+        )
+        .where(PriceBarDaily.ticker == ticker)
+        .order_by(PriceBarDaily.date.asc())
+    ).all()
+    return [_bar_from_row(row) for row in rows]
+
 
 TICKER_PATTERN = re.compile(r"^[A-Z]{1,5}(\.[A-Z])?$")
 MARKET_CLOSE_HOUR_ET = 16  # nightly-final: a day counts as completed after 18:00 ET
@@ -131,20 +220,14 @@ def _save_bars_idempotent(db: Session, bars: list[DailyBarData]) -> int:
     return saved
 
 
-def _load_bars(db: Session, ticker: str) -> list[PriceBarDaily]:
-    return list(
-        db.scalars(
-            select(PriceBarDaily)
-            .where(PriceBarDaily.ticker == ticker)
-            .order_by(PriceBarDaily.date.asc())
-        ).all()
-    )
+def _load_bars(db: Session, ticker: str) -> list[PriceBarRow]:
+    return _load_bars_for_tickers(db, [ticker]).get(ticker, [])
 
 
 def ensure_ticker_bars_up_to_today(
     db: Session,
     ticker: str,
-) -> tuple[list[PriceBarDaily], DataSourceBadge]:
+) -> tuple[list[PriceBarRow], DataSourceBadge]:
     """Database-first gap-fill (the on-search safety net).
 
     - Bars already in PostgreSQL are served directly; no API call is made.
@@ -159,7 +242,7 @@ def ensure_ticker_bars_up_to_today(
     norm_ticker = ticker.strip().upper()
     target = effective_target_date()
 
-    bars = _load_bars(db, norm_ticker)
+    bars = _load_chart_bars(db, norm_ticker)
     latest_db_date = bars[-1].date if bars else None
     if latest_db_date is not None and latest_db_date >= target:
         return bars, "from_database"
@@ -220,7 +303,7 @@ def ensure_ticker_bars_up_to_today(
                 "volume": latest_fetched.volume,
             },
         )
-        bars = _load_bars(db, norm_ticker)
+        bars = _load_chart_bars(db, norm_ticker)
         return bars, "fetched_live_and_saved"
 
     return bars, "from_database"
@@ -313,7 +396,7 @@ def _apply_shock_hold(
 
 def _summary_from_bars(
     profile: StockProfile,
-    bars: list[PriceBarDaily],
+    bars: Sequence[PriceBarRow],
     data_source: DataSourceBadge,
     *,
     indicators=None,
@@ -542,7 +625,7 @@ def get_stock_detail(db: Session, ticker: str) -> StockDetailOut | None:
 
 
 def _index_from_bars(
-    symbol: str, name: str, short_desc: str, bars: list[PriceBarDaily]
+    symbol: str, name: str, short_desc: str, bars: Sequence[PriceBarRow]
 ) -> MarketIndexOut | None:
     if not bars:
         return None
@@ -563,20 +646,33 @@ def get_market_overview(db: Session) -> MarketOverviewOut:
     settings = get_settings()
 
     profiles = list(db.scalars(select(StockProfile).order_by(StockProfile.ticker.asc())).all())
+    requested_tickers = [profile.ticker for profile in profiles]
+    requested_tickers.extend(symbol for symbol, *_ in INDEX_PROXIES)
+    bars_by_ticker = _load_bars_for_tickers(db, requested_tickers)
     stocks: list[StockSummaryOut] = []
     for p in profiles:
-        summary = build_stock_summary(db, p)
+        summary = _summary_from_bars(
+            p, bars_by_ticker.get(p.ticker, []), "from_database",
+        )
         if summary is not None:
             stocks.append(summary)
 
     indices: list[MarketIndexOut] = []
-    proxy_bars: dict[str, list[PriceBarDaily]] = {}
+    proxy_bars: dict[str, list[PriceBarRow]] = {}
     for symbol, _sym, name, desc in INDEX_PROXIES:
-        bars = _load_bars(db, symbol)
+        bars = bars_by_ticker.get(symbol, [])
         proxy_bars[symbol] = bars
         idx = _index_from_bars(symbol, name, desc, bars)
         if idx is not None:
             indices.append(idx)
+
+    loaded_bar_rows = sum(len(bars) for bars in bars_by_ticker.values())
+    logger.info(
+        "Market overview loaded %d bar rows across %d profiles and %d index proxies",
+        loaded_bar_rows,
+        len(profiles),
+        sum(1 for symbol, *_ in INDEX_PROXIES if symbol in bars_by_ticker),
+    )
 
     # Daily trends computed from the tracked stocks + proxy bars actually stored.
     advancing = sum(1 for s in stocks if s.change > 0)

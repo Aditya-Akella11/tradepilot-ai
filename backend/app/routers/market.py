@@ -22,8 +22,8 @@ from app.services.indicators import generate_assistant_answer
 from app.services.market_service import (
     _apply_shock_hold,
     _load_bars,
+    _load_bars_for_tickers,
     _summary_from_bars,
-    build_stock_summary,
     get_intraday,
     get_market_news_bundle,
     get_market_overview,
@@ -241,9 +241,12 @@ def search_stocks(
             or needle in p.sector.lower()
         ]
 
+    bars_by_ticker = _load_bars_for_tickers(db, (profile.ticker for profile in profiles))
     results: list[StockSummaryOut] = []
     for p in profiles:
-        summary = build_stock_summary(db, p)
+        summary = _summary_from_bars(
+            p, bars_by_ticker.get(p.ticker, []), "from_database",
+        )
         if summary is not None:
             results.append(summary)
     return results
