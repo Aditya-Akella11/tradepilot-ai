@@ -1,26 +1,7 @@
-"""Walk-forward backtest of the TradePilot signal model (Item 9).
+"""Backtest ratings using stored daily bars only, with no provider calls.
 
-Runs ONLY on daily bars already stored in the database - it makes zero
-API calls. For each ticker it walks forward over the stored history:
-at each sampled date T (once at least 200 bars exist before T) it
-computes the indicators and factor score using ONLY bars up to and
-including T (no lookahead), records the rating, and then measures the
-ticker's ACTUAL forward return at +21 / +63 / +126 / +252 trading days
-(~1 / 3 / 6 / 12 months) from the stored bars. SPY's forward returns
-over the same dates are the benchmark.
-
-The PRIMARY horizons for judging this system are +63 and +126 trading
-days (3 and 6 months) - they match the stated rating horizon
-("medium-to-long-term view, 3-6 months, up to 12 months"). +21 is shown
-for information only; +252 shows the long tail.
-
-Usage:
-    python -m scripts.backtest [--tickers AAPL,MSFT] [--step-days 5]
-                               [--csv backtest_report.csv]
-
-Backtested indicator performance on stored history does not guarantee
-future results, excludes fees and taxes, and exists to evaluate the
-model - it is not a promise to users.
+Each rating uses only bars available at its sample date, avoiding lookahead.
+Historical results do not guarantee future performance.
 """
 from __future__ import annotations
 
@@ -30,7 +11,7 @@ import sys
 from collections import defaultdict
 from datetime import date
 
-sys.path.insert(0, ".")  # allow `python scripts/backtest.py` too
+sys.path.insert(0, ".")
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session

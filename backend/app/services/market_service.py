@@ -11,8 +11,8 @@ from sqlalchemy.orm import Session
 
 from app.adapters.market_data import (
     INDEX_PROXIES,
-    ProviderConfigurationError,
-    ProviderRequestError,
+    MarketDataConfigurationError,
+    MarketDataRequestError,
     get_market_data_adapter,
 )
 from app.adapters.market_data import DailyBarData
@@ -231,8 +231,8 @@ def ensure_ticker_bars_up_to_today(
     """Database-first gap-fill (the on-search safety net).
 
     - Bars already in PostgreSQL are served directly; no API call is made.
-    - Only missing *completed* trading days are fetched once (Tiingo primary,
-      Massive fallback), saved idempotently, and logged in api_fetch_log.
+    - Only missing *completed* trading days are fetched once, saved
+      idempotently, and logged in api_fetch_log.
       The unique (ticker, date) constraint plus the fetch log keep concurrent
       searches from duplicating stored bars.
     - Live intraday quotes are never written here as daily bars: fetching
@@ -313,9 +313,9 @@ def ensure_stock_profile(db: Session, ticker: str) -> StockProfile:
     """On-demand ticker onboarding.
 
     If the ticker has no stock_profiles row, validate it against the live
-    providers (Finnhub profile, then quote). Unknown symbols raise
+    configured market-data sources (profile, then quote). Unknown symbols raise
     TickerNotFoundError and nothing is written. Valid symbols get a profile
-    row built from the real Finnhub profile fields, after which
+    row built from a live market-data profile, after which
     ensure_ticker_bars_up_to_today stores their real history.
     """
     norm = ticker.strip().upper()
@@ -330,7 +330,7 @@ def ensure_stock_profile(db: Session, ticker: str) -> StockProfile:
     profile_data = None
     try:
         profile_data = adapter.fetch_company_profile(norm)
-    except ProviderRequestError:
+    except MarketDataRequestError:
         profile_data = None
 
     if profile_data is None:
@@ -339,7 +339,7 @@ def ensure_stock_profile(db: Session, ticker: str) -> StockProfile:
             quote = adapter.fetch_quote(norm)
             if not quote or quote.price <= 0:
                 raise TickerNotFoundError(norm)
-        except ProviderRequestError as exc:
+        except MarketDataRequestError as exc:
             raise TickerNotFoundError(norm) from exc
         profile = StockProfile(
             ticker=norm, name=norm, sector="Unknown",
@@ -638,7 +638,7 @@ def _index_from_bars(
         id=symbol.lower(), symbol=symbol, name=name, short_desc=short_desc,
         value=value, change=change, change_percent=change_pct,
         sparkline=[float(b.close) for b in bars[-30:]],
-        provider_label="ETF proxy - daily bars stored in PostgreSQL (Tiingo/Massive)",
+        provider_label="ETF proxy - daily bars stored in PostgreSQL",
     )
 
 
@@ -721,7 +721,7 @@ def get_market_overview(db: Session) -> MarketOverviewOut:
     return MarketOverviewOut(
         reference_today=settings.reference_today,
         historical_cutoff=settings.historical_cutoff_date,
-        provider_label="PostgreSQL stored daily bars (Tiingo primary, Massive fallback; Finnhub quotes/news)",
+        provider_label="PostgreSQL stored daily bars and live market data",
         indices=indices,
         daily_trends=DailyMarketTrendOut(
             headline=headline, summary=summary,
@@ -737,7 +737,7 @@ def get_intraday(db: Session, ticker: str):
 
     Returns (IntradayOut, None) or (None, "not_found"). When the provider
     returns no intraday data the response is honest: available=False and an
-    explanatory provider_label - points are never invented.
+    explanatory label - points are never invented.
     """
     from app.schemas import IntradayCandlePointOut, IntradayOut
     norm = ticker.strip().upper()
@@ -751,7 +751,7 @@ def get_intraday(db: Session, ticker: str):
     day = effective_target_date()
     try:
         points, label = adapter.fetch_intraday_candles(norm, day)  # type: ignore[attr-defined]
-    except ProviderConfigurationError as exc:
+    except MarketDataConfigurationError as exc:
         points, label = [], str(exc)
     return IntradayOut(
         ticker=norm, day=day, available=bool(points), provider_label=label,
@@ -770,13 +770,13 @@ def get_market_news_bundle() -> MarketNewsBundleOut:
     adapter = get_market_data_adapter()
     try:
         news_data, news_status = adapter.fetch_general_news()
-    except ProviderConfigurationError as exc:
+    except MarketDataConfigurationError as exc:
         news_data, news_status = [], str(exc)
     start = settings.reference_today
     end = settings.reference_today + timedelta(days=45)
     try:
         events_data, events_status = adapter.fetch_economic_events(start, end)
-    except ProviderConfigurationError as exc:
+    except MarketDataConfigurationError as exc:
         events_data, events_status = [], str(exc)
     return MarketNewsBundleOut(
         news=[
@@ -795,6 +795,6 @@ def get_market_news_bundle() -> MarketNewsBundleOut:
             )
             for e in events_data
         ],
-        provider_label="Finnhub",
+        provider_label="Primary market data",
         status_label=f"{news_status} | {events_status}",
     )

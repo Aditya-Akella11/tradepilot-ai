@@ -1,28 +1,6 @@
-"""
-Nightly batch: bring price_bars_daily up to date for every known ticker.
+"""Update known tickers with missing completed daily bars from real providers.
 
-Primary DB-update mechanism. For every ticker found IN THE DATABASE
-(stock_profiles tickers + every distinct ticker already in price_bars_daily,
-which includes the SPY/QQQ/DIA index proxies and any ticker a user onboarded
-via search), it fetches only the missing COMPLETED trading days from
-Tiingo (fallback Massive), saves them idempotently, and logs each fetch to
-api_fetch_log. Tickers that are already current make zero API calls.
-
-It never stores an intraday/incomplete bar as a daily bar: fetching stops at
-the last completed trading day (see market_service.last_completed_trading_day).
-
-Run manually:
-    python -m scripts.fetch_daily
-
-The repository also runs this script from .github/workflows/nightly-fetch.yml
-at 23:30 UTC on weekdays, with manual workflow dispatch available.
-
-Schedule it on the VPS with cron, after the U.S. market close, Mon-Fri:
-    # /etc/cron.d/tradepilot  (18:30 America/New_York, weekdays)
-    30 18 * * 1-5  tradepilot  cd /opt/tradepilot/backend && TZ=America/New_York .venv/bin/python -m scripts.fetch_daily >> /var/log/tradepilot-fetch.log 2>&1
-(Use `crontab -e` with a CRON_TZ=America/New_York line if /etc/cron.d is not
-available. The docker-compose.yml in the repo root also ships an optional,
-commented-out `fetcher` profile that runs this script on a loop.)
+The update is idempotent and never stores incomplete or invented daily bars.
 """
 
 from sqlalchemy import select

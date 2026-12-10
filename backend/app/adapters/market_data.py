@@ -1,11 +1,4 @@
-"""Real market-data adapters.
-
-Every value served by this application comes from one of the live providers
-below (Tiingo, Finnhub, Massive/Polygon, Alpha Vantage) or from PostgreSQL
-rows that were previously fetched from one of them. There is no offline
-fallback: if a required provider key is not configured in the backend .env,
-ProviderConfigurationError is raised and the API returns a clear 503.
-"""
+"""Role-based market-data adapters using private runtime configuration."""
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
@@ -27,19 +20,20 @@ INDEX_PROXIES: list[tuple[str, str, str, str]] = [
 ]
 
 
-class ProviderConfigurationError(Exception):
-    """Raised when a required provider API key is not configured."""
+class MarketDataConfigurationError(Exception):
+    """Raised when required private market-data settings are missing."""
 
-    def __init__(self, env_var: str):
-        self.env_var = env_var
+    def __init__(self, *variables: str):
+        self.variables = variables
         super().__init__(
-            f"{env_var} is not configured. Set it in the backend .env file "
-            "before requesting live market data."
+            "Market-data configuration is missing: "
+            + ", ".join(variables)
+            + "."
         )
 
 
-class ProviderRequestError(Exception):
-    """Raised when a provider request fails (HTTP error / bad payload)."""
+class MarketDataRequestError(Exception):
+    """Raised when a market-data request fails (HTTP error / bad payload)."""
 
 
 @dataclass
@@ -124,24 +118,30 @@ def _format_market_cap(millions: float | None) -> str:
     return f"${millions:.0f}M"
 
 
+def _url(base_url: str, path: str = "") -> str:
+    return f"{base_url.rstrip('/')}/{path.lstrip('/')}" if path else base_url.rstrip("/")
+
+
 def _get_json(url: str, *, headers: dict | None = None, params: dict | None = None,
-              provider: str = "provider") -> object:
+              source: str = "market data") -> object:
     try:
         resp = httpx.get(url, headers=headers or {}, params=params or {}, timeout=30.0)
-    except httpx.HTTPError as exc:
-        raise ProviderRequestError(f"{provider} request failed: {exc}") from exc
+    except httpx.HTTPError:
+        raise MarketDataRequestError(f"{source} request failed.") from None
     if resp.status_code in (401, 403):
-        raise ProviderRequestError(
-            f"{provider} returned HTTP {resp.status_code} (key rejected or plan does not include this endpoint)."
+        raise MarketDataRequestError(
+            f"{source} request was rejected (HTTP {resp.status_code})."
         )
     if resp.status_code == 429:
-        raise ProviderRequestError(f"{provider} rate limit reached (HTTP 429). Try again later.")
+        raise MarketDataRequestError(
+            f"{source} rate limit reached (HTTP 429). Try again later."
+        )
     if resp.status_code >= 400:
-        raise ProviderRequestError(f"{provider} returned HTTP {resp.status_code}.")
+        raise MarketDataRequestError(f"{source} returned HTTP {resp.status_code}.")
     try:
         return resp.json()
     except ValueError as exc:
-        raise ProviderRequestError(f"{provider} returned a non-JSON response.") from exc
+        raise MarketDataRequestError(f"{source} returned a non-JSON response.") from exc
 
 
 class MarketDataAdapter(ABC):
@@ -171,26 +171,29 @@ class MarketDataAdapter(ABC):
         raise NotImplementedError
 
 
-class TiingoAdapter:
-    """Tiingo: primary source for historical daily EOD bars."""
+class HistoricalMarketDataAdapter:
+    """Primary source for historical daily bars."""
 
-    name = "tiingo"
+    name = "history"
 
-    def __init__(self, api_key: str):
-        if not api_key:
-            raise ProviderConfigurationError("TIINGO_API_KEY")
+    def __init__(self, api_key: str, base_url: str):
+        if not api_key or not base_url:
+            raise MarketDataConfigurationError(
+                "MARKET_DATA_HISTORY_API_KEY", "MARKET_DATA_HISTORY_BASE_URL"
+            )
         self._key = api_key
+        self.base_url = base_url
 
     def fetch_daily_bars(self, ticker: str, start_date: date, end_date: date) -> list[DailyBarData]:
         data = _get_json(
-            f"https://api.tiingo.com/tiingo/daily/{ticker.upper()}/prices",
+            _url(self.base_url, f"daily/{ticker.upper()}/prices"),
             headers={"Authorization": f"Token {self._key}", "Content-Type": "application/json"},
             params={
                 "startDate": start_date.isoformat(),
                 "endDate": end_date.isoformat(),
                 "format": "json",
             },
-            provider="Tiingo",
+            source=self.name,
         )
         bars: list[DailyBarData] = []
         for row in data if isinstance(data, list) else []:
@@ -207,23 +210,29 @@ class TiingoAdapter:
         return sorted(bars, key=lambda b: b.date)
 
 
-class MassiveAdapter:
-    """Massive (formerly Polygon.io): fallback for daily aggregates."""
+class HistoricalFallbackMarketDataAdapter:
+    """Fallback source for historical daily aggregates."""
 
-    name = "massive"
+    name = "history_fallback"
 
-    def __init__(self, api_key: str):
-        if not api_key:
-            raise ProviderConfigurationError("MASSIVE_API_KEY")
+    def __init__(self, api_key: str, base_url: str):
+        if not api_key or not base_url:
+            raise MarketDataConfigurationError(
+                "MARKET_DATA_HISTORY_FALLBACK_API_KEY",
+                "MARKET_DATA_HISTORY_FALLBACK_BASE_URL",
+            )
         self._key = api_key
+        self.base_url = base_url
 
     def fetch_daily_bars(self, ticker: str, start_date: date, end_date: date) -> list[DailyBarData]:
         data = _get_json(
-            f"https://api.massive.com/v2/aggs/ticker/{ticker.upper()}/range/1/day/"
-            f"{start_date.isoformat()}/{end_date.isoformat()}",
+            _url(
+                self.base_url,
+                f"ticker/{ticker.upper()}/range/1/day/{start_date.isoformat()}/{end_date.isoformat()}",
+            ),
             headers={"Authorization": f"Bearer {self._key}"},
             params={"adjusted": "true", "sort": "asc", "limit": 5000},
-            provider="Massive",
+            source=self.name,
         )
         results = data.get("results", []) if isinstance(data, dict) else []
         bars: list[DailyBarData] = []
@@ -241,25 +250,29 @@ class MassiveAdapter:
         return sorted(bars, key=lambda b: b.date)
 
 
-class AlphaVantageAdapter:
-    """Alpha Vantage: optional verification/fallback for quotes and daily bars."""
+class VerificationMarketDataAdapter:
+    """Optional verification source for quotes and daily bars."""
 
-    name = "alphavantage"
+    name = "verification"
 
-    def __init__(self, api_key: str):
-        if not api_key:
-            raise ProviderConfigurationError("ALPHAVANTAGE_API_KEY")
+    def __init__(self, api_key: str, base_url: str):
+        if not api_key or not base_url:
+            raise MarketDataConfigurationError(
+                "MARKET_DATA_VERIFICATION_API_KEY",
+                "MARKET_DATA_VERIFICATION_BASE_URL",
+            )
         self._key = api_key
+        self.base_url = base_url
 
     def fetch_quote(self, ticker: str) -> QuoteData:
         data = _get_json(
-            "https://www.alphavantage.co/query",
+            _url(self.base_url),
             params={"function": "GLOBAL_QUOTE", "symbol": ticker.upper(), "apikey": self._key},
-            provider="Alpha Vantage",
+            source=self.name,
         )
         q = data.get("Global Quote", {}) if isinstance(data, dict) else {}
         if not q or "05. price" not in q:
-            raise ProviderRequestError(f"Alpha Vantage returned no quote for {ticker.upper()}.")
+            raise MarketDataRequestError(f"Verification source returned no quote for {ticker.upper()}.")
         return QuoteData(
             ticker=ticker.upper(),
             price=float(q["05. price"]),
@@ -272,10 +285,10 @@ class AlphaVantageAdapter:
 
     def fetch_daily_bars(self, ticker: str, start_date: date, end_date: date) -> list[DailyBarData]:
         data = _get_json(
-            "https://www.alphavantage.co/query",
+            _url(self.base_url),
             params={"function": "TIME_SERIES_DAILY", "symbol": ticker.upper(),
                     "outputsize": "full", "apikey": self._key},
-            provider="Alpha Vantage",
+            source=self.name,
         )
         series = data.get("Time Series (Daily)", {}) if isinstance(data, dict) else {}
         bars: list[DailyBarData] = []
@@ -295,26 +308,40 @@ class AlphaVantageAdapter:
         return sorted(bars, key=lambda b: b.date)
 
 
-class FinnhubAdapter:
-    """Finnhub: primary source for live quotes, company profiles, and news."""
+class PrimaryMarketDataAdapter:
+    """Primary source for live quotes, company profiles, and news."""
 
-    name = "finnhub"
+    name = "primary"
 
-    def __init__(self, api_key: str):
-        if not api_key:
-            raise ProviderConfigurationError("FINNHUB_API_KEY")
+    def __init__(
+        self,
+        api_key: str,
+        base_url: str,
+        auth_header: str,
+        sector_field: str,
+    ):
+        if not all((api_key, base_url, auth_header, sector_field)):
+            raise MarketDataConfigurationError(
+                "MARKET_DATA_PRIMARY_API_KEY",
+                "MARKET_DATA_PRIMARY_BASE_URL",
+                "MARKET_DATA_PRIMARY_AUTH_HEADER",
+                "MARKET_DATA_PRIMARY_SECTOR_FIELD",
+            )
         self._key = api_key
+        self.base_url = base_url
+        self._auth_header = auth_header
+        self._sector_field = sector_field
 
     def _headers(self) -> dict:
-        return {"X-Finnhub-Token": self._key}
+        return {self._auth_header: self._key}
 
     def fetch_quote(self, ticker: str) -> QuoteData:
         data = _get_json(
-            "https://api.finnhub.io/api/v1/quote",
-            headers=self._headers(), params={"symbol": ticker.upper()}, provider="Finnhub",
+            _url(self.base_url, "quote"),
+            headers=self._headers(), params={"symbol": ticker.upper()}, source=self.name,
         )
         if not isinstance(data, dict) or not data.get("c"):
-            raise ProviderRequestError(f"Finnhub returned no quote for {ticker.upper()}.")
+            raise MarketDataRequestError(f"Primary source returned no quote for {ticker.upper()}.")
         ts = data.get("t")
         return QuoteData(
             ticker=ticker.upper(),
@@ -327,19 +354,21 @@ class FinnhubAdapter:
 
     def fetch_company_profile(self, ticker: str) -> CompanyProfileData:
         data = _get_json(
-            "https://api.finnhub.io/api/v1/stock/profile2",
-            headers=self._headers(), params={"symbol": ticker.upper()}, provider="Finnhub",
+            _url(self.base_url, "stock/profile2"),
+            headers=self._headers(), params={"symbol": ticker.upper()}, source=self.name,
         )
         if not isinstance(data, dict) or not data.get("name"):
-            raise ProviderRequestError(f"Finnhub returned no company profile for {ticker.upper()}.")
+            raise MarketDataRequestError(
+                f"Primary source returned no company profile for {ticker.upper()}."
+            )
         pe_ratio = "-"
         dividend_yield = "-"
         try:
             metric = _get_json(
-                "https://api.finnhub.io/api/v1/stock/metric",
+                _url(self.base_url, "stock/metric"),
                 headers=self._headers(),
                 params={"symbol": ticker.upper(), "metric": "all"},
-                provider="Finnhub",
+                source=self.name,
             )
             m = metric.get("metric", {}) if isinstance(metric, dict) else {}
             pe = m.get("peBasicExclExtraTTM") or m.get("peTTM")
@@ -348,12 +377,12 @@ class FinnhubAdapter:
             dy = m.get("dividendYieldIndicatedAnnual") or m.get("currentDividendYieldTTM")
             if dy:
                 dividend_yield = f"{float(dy):.2f}%"
-        except ProviderRequestError:
-            pass  # Fundamentals are optional; the profile itself is real Finnhub data.
+        except MarketDataRequestError:
+            pass
         return CompanyProfileData(
             ticker=ticker.upper(),
             name=str(data.get("name")),
-            sector=str(data.get("finnhubIndustry") or "Unknown"),
+            sector=str(data.get(self._sector_field) or "Unknown"),
             market_cap=_format_market_cap(data.get("marketCapitalization")),
             pe_ratio=pe_ratio, dividend_yield=dividend_yield,
             exchange=str(data.get("exchange") or ""),
@@ -368,20 +397,20 @@ class FinnhubAdapter:
         )
 
     def fetch_intraday_candles(self, ticker: str, day: date) -> list[IntradayCandleData]:
-        """5-minute candles for one trading day via Finnhub /stock/candle.
+        """5-minute candles for one trading day.
         Returns an empty list when the current plan returns no intraday data."""
         from datetime import time as dtime
         start = datetime.combine(day, dtime(0, 0), tzinfo=timezone.utc)
         end = start + timedelta(days=1)
         try:
             data = _get_json(
-                "https://api.finnhub.io/api/v1/stock/candle",
+                _url(self.base_url, "stock/candle"),
                 headers=self._headers(),
                 params={"symbol": ticker.upper(), "resolution": "5",
                         "from": int(start.timestamp()), "to": int(end.timestamp())},
-                provider="Finnhub",
+                source=self.name,
             )
-        except ProviderRequestError:
+        except MarketDataRequestError:
             return []
         if not isinstance(data, dict) or data.get("s") != "ok" or not data.get("t"):
             return []
@@ -401,11 +430,11 @@ class FinnhubAdapter:
     def fetch_general_news(self) -> tuple[list[NewsItemData], str]:
         try:
             data = _get_json(
-                "https://api.finnhub.io/api/v1/news",
-                headers=self._headers(), params={"category": "general"}, provider="Finnhub",
+                _url(self.base_url, "news"),
+                headers=self._headers(), params={"category": "general"}, source=self.name,
             )
-        except ProviderRequestError as exc:
-            return [], f"Finnhub general news unavailable: {exc}"
+        except MarketDataRequestError as exc:
+            return [], f"Primary market news unavailable: {exc}"
         items: list[NewsItemData] = []
         for row in (data if isinstance(data, list) else [])[:30]:
             try:
@@ -418,24 +447,28 @@ class FinnhubAdapter:
                     category=str(row.get("category") or "general"),
                     published_label=published.strftime("%b %d, %Y %H:%M UTC"),
                     related_tickers=related,
-                    source_label=str(row.get("source") or "Finnhub"),
+                    source_label=str(row.get("source") or "Market data"),
                     url=str(row.get("url") or ""),
                 ))
             except (KeyError, TypeError, ValueError):
                 continue
-        status = "Finnhub general news" if items else "Finnhub returned no general news items right now."
+        status = (
+            "Primary market news"
+            if items
+            else "Primary source returned no general news items right now."
+        )
         return items, status
 
     def fetch_economic_events(self, start: date, end: date) -> tuple[list[EconomicEventData], str]:
         try:
             data = _get_json(
-                "https://api.finnhub.io/api/v1/calendar/economic",
+                _url(self.base_url, "calendar/economic"),
                 headers=self._headers(),
                 params={"from": start.isoformat(), "to": end.isoformat()},
-                provider="Finnhub",
+                source=self.name,
             )
-        except ProviderRequestError as exc:
-            return [], f"Finnhub economic calendar unavailable: {exc}"
+        except MarketDataRequestError as exc:
+            return [], f"Primary economic calendar unavailable: {exc}"
         rows = data.get("economicCalendar", []) if isinstance(data, dict) else []
         events: list[EconomicEventData] = []
         for i, row in enumerate(rows):
@@ -452,83 +485,134 @@ class FinnhubAdapter:
                 ))
             except (TypeError, ValueError):
                 continue
-        status = "Finnhub economic calendar" if events else "Finnhub returned no economic events for this period."
+        status = (
+            "Primary economic calendar"
+            if events
+            else "Primary source returned no economic events for this period."
+        )
         return events, status
 
 
 class LiveMarketDataAdapter(MarketDataAdapter):
     """Composite live adapter.
 
-    - Daily bars: Tiingo primary, Massive fallback, Alpha Vantage last resort.
-    - Quotes / profiles / news: Finnhub primary, Alpha Vantage quote fallback.
-    Raises ProviderConfigurationError when no usable key is configured for a
-    capability; it never invents data.
+    Historical bars try the history source, its fallback, then verification.
+    Quotes try the primary source, then verification.
     """
 
-    name = "live_providers"
+    name = "market_data"
 
     def __init__(self):
         settings = get_settings()
-        self._tiingo = TiingoAdapter(settings.tiingo_api_key) if settings.tiingo_api_key else None
-        self._massive = MassiveAdapter(settings.massive_api_key) if settings.massive_api_key else None
-        self._finnhub = FinnhubAdapter(settings.finnhub_api_key) if settings.finnhub_api_key else None
-        self._alphavantage = (
-            AlphaVantageAdapter(settings.alphavantage_api_key) if settings.alphavantage_api_key else None
+        self._history = (
+            HistoricalMarketDataAdapter(
+                settings.market_data_history_api_key,
+                settings.market_data_history_base_url,
+            )
+            if settings.market_data_history_api_key or settings.market_data_history_base_url
+            else None
+        )
+        self._history_fallback = (
+            HistoricalFallbackMarketDataAdapter(
+                settings.market_data_history_fallback_api_key,
+                settings.market_data_history_fallback_base_url,
+            )
+            if settings.market_data_history_fallback_api_key
+            or settings.market_data_history_fallback_base_url
+            else None
+        )
+        self._primary = (
+            PrimaryMarketDataAdapter(
+                settings.market_data_primary_api_key,
+                settings.market_data_primary_base_url,
+                settings.market_data_primary_auth_header,
+                settings.market_data_primary_sector_field,
+            )
+            if any(
+                (
+                    settings.market_data_primary_api_key,
+                    settings.market_data_primary_base_url,
+                    settings.market_data_primary_auth_header,
+                    settings.market_data_primary_sector_field,
+                )
+            )
+            else None
+        )
+        self._verification = (
+            VerificationMarketDataAdapter(
+                settings.market_data_verification_api_key,
+                settings.market_data_verification_base_url,
+            )
+            if settings.market_data_verification_api_key
+            or settings.market_data_verification_base_url
+            else None
         )
         self.last_bars_provider: str = ""
 
     def fetch_daily_bars(self, ticker: str, start_date: date, end_date: date) -> list[DailyBarData]:
         errors: list[str] = []
-        for adapter in (self._tiingo, self._massive, self._alphavantage):
+        for adapter in (self._history, self._history_fallback, self._verification):
             if adapter is None:
                 continue
             try:
-                bars = adapter.fetch_daily_bars(ticker, start_date, end_date)  # type: ignore[attr-defined]
+                bars = adapter.fetch_daily_bars(ticker, start_date, end_date)
                 self.last_bars_provider = adapter.name
                 return bars
-            except ProviderRequestError as exc:
+            except MarketDataRequestError as exc:
                 errors.append(str(exc))
-        if not (self._tiingo or self._massive or self._alphavantage):
-            raise ProviderConfigurationError("TIINGO_API_KEY (or MASSIVE_API_KEY)")
-        raise ProviderRequestError("; ".join(errors) or "No daily-bar provider returned data.")
+        if not (self._history or self._history_fallback or self._verification):
+            raise MarketDataConfigurationError(
+                "MARKET_DATA_HISTORY_API_KEY",
+                "MARKET_DATA_HISTORY_BASE_URL",
+                "MARKET_DATA_HISTORY_FALLBACK_API_KEY",
+                "MARKET_DATA_HISTORY_FALLBACK_BASE_URL",
+            )
+        raise MarketDataRequestError("; ".join(errors) or "No source returned daily bars.")
 
     def fetch_quote(self, ticker: str) -> QuoteData:
         errors: list[str] = []
-        for adapter in (self._finnhub, self._alphavantage):
+        for adapter in (self._primary, self._verification):
             if adapter is None:
                 continue
             try:
-                return adapter.fetch_quote(ticker)  # type: ignore[attr-defined]
-            except ProviderRequestError as exc:
+                return adapter.fetch_quote(ticker)
+            except MarketDataRequestError as exc:
                 errors.append(str(exc))
-        if not (self._finnhub or self._alphavantage):
-            raise ProviderConfigurationError("FINNHUB_API_KEY")
-        raise ProviderRequestError("; ".join(errors) or "No quote provider returned data.")
+        if not (self._primary or self._verification):
+            raise MarketDataConfigurationError(
+                "MARKET_DATA_PRIMARY_API_KEY",
+                "MARKET_DATA_PRIMARY_BASE_URL",
+                "MARKET_DATA_VERIFICATION_API_KEY",
+                "MARKET_DATA_VERIFICATION_BASE_URL",
+            )
+        raise MarketDataRequestError("; ".join(errors) or "No source returned a quote.")
 
     def fetch_company_profile(self, ticker: str) -> CompanyProfileData:
-        if self._finnhub is None:
-            raise ProviderConfigurationError("FINNHUB_API_KEY")
-        return self._finnhub.fetch_company_profile(ticker)
+        if self._primary is None:
+            raise MarketDataConfigurationError(
+                "MARKET_DATA_PRIMARY_API_KEY", "MARKET_DATA_PRIMARY_BASE_URL"
+            )
+        return self._primary.fetch_company_profile(ticker)
 
     def fetch_intraday_candles(self, ticker: str, day: date) -> tuple[list[IntradayCandleData], str]:
-        if self._finnhub is None:
-            return [], "FINNHUB_API_KEY is not configured, so intraday data cannot be loaded."
-        points = self._finnhub.fetch_intraday_candles(ticker, day)
+        if self._primary is None:
+            return [], "Primary market-data configuration is missing; intraday data is unavailable."
+        points = self._primary.fetch_intraday_candles(ticker, day)
         if points:
-            return points, "Finnhub 5-minute intraday candles"
-        return [], "Finnhub returned no intraday candles for this day (the current plan may not include intraday data)."
+            return points, "Primary market-data 5-minute candles"
+        return [], "Primary source returned no intraday candles for this day."
 
     def fetch_general_news(self) -> tuple[list[NewsItemData], str]:
-        if self._finnhub is None:
-            return [], "FINNHUB_API_KEY is not configured, so market news cannot be loaded."
-        return self._finnhub.fetch_general_news()
+        if self._primary is None:
+            return [], "Primary market-data configuration is missing; market news is unavailable."
+        return self._primary.fetch_general_news()
 
     def fetch_economic_events(self, start: date, end: date) -> tuple[list[EconomicEventData], str]:
-        if self._finnhub is None:
-            return [], "FINNHUB_API_KEY is not configured, so the economic calendar cannot be loaded."
-        return self._finnhub.fetch_economic_events(start, end)
+        if self._primary is None:
+            return [], "Primary market-data configuration is missing; economic events are unavailable."
+        return self._primary.fetch_economic_events(start, end)
 
 
 def get_market_data_adapter() -> MarketDataAdapter:
-    """Factory returning the live composite adapter (keys from backend .env only)."""
+    """Factory returning the live composite adapter."""
     return LiveMarketDataAdapter()

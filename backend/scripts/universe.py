@@ -4,7 +4,7 @@ These are public index-constituent symbols (reference data, not market
 data). SP_500 is a snapshot of the public Wikipedia "List of S&P 500
 companies" table retrieved on 2026-12-04. The seed script is resumable and
 will only fetch tickers that are not seeded yet. Every symbol is validated
-against Finnhub when it is onboarded, so invalid symbols are reported in the
+against live market data when it is onboarded, so invalid symbols are reported in the
 seed summary instead of creating bad data.
 """
 

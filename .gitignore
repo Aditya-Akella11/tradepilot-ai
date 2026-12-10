@@ -13,8 +13,8 @@ dist-ssr
 *.local
 
 # Editor directories and files
-.vscode/*
-!.vscode/extensions.json
+.vscode/
+**/.vscode/
 .idea
 .DS_Store
 *.suo
@@ -23,9 +23,8 @@ dist-ssr
 *.sln
 *.sw?
 
-# Private local configuration - never commit (holds real domains / secrets)
+# Private local configuration - never commit
 .env
 **/.env
-allowed_domains.local.json
-**/allowed_domains.local.json
 *.local.json
+PRIVATE_OPERATIONS.local.md
