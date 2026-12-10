@@ -1,0 +1,79 @@
+@if (variant === 'segmented') {
+  <div
+    role="radiogroup"
+    aria-label="Theme preference"
+    class="grid grid-cols-3 gap-1 rounded-xl border border-tp-border bg-tp-muted p-1"
+  >
+    @for (opt of options; track opt.value; let idx = $index) {
+      <button
+        #radioOption
+        type="button"
+        role="radio"
+        [attr.aria-checked]="theme.preference() === opt.value"
+        [attr.tabindex]="theme.preference() === opt.value ? 0 : -1"
+        (click)="select(opt.value)"
+        (keydown)="onSegmentedKeydown($event, idx)"
+        class="tp-focus-ring inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-lg px-2.5 py-2 text-xs font-semibold transition cursor-pointer"
+        [class]="
+          theme.preference() === opt.value
+            ? 'bg-tp-info-solid text-white shadow-sm'
+            : 'text-tp-text-muted hover:bg-tp-hover hover:text-tp-text'
+        "
+      >
+        <mat-icon class="!text-base !w-4 !h-4" aria-hidden="true">{{ opt.icon }}</mat-icon>
+        <span>{{ opt.label }}</span>
+      </button>
+    }
+  </div>
+} @else {
+  <div class="relative inline-block text-left">
+    <button
+      #menuTrigger
+      type="button"
+      aria-haspopup="menu"
+      [attr.aria-expanded]="menuOpen()"
+      aria-label="Theme preference"
+      (click)="toggleMenu()"
+      class="tp-focus-ring inline-flex min-h-[44px] min-w-[44px] items-center gap-1.5 rounded-xl border border-tp-border bg-tp-card px-3 py-2 text-xs font-semibold text-tp-text-secondary hover:bg-tp-hover hover:text-tp-text transition cursor-pointer"
+    >
+      <mat-icon class="!text-base !w-4 !h-4 text-tp-info" aria-hidden="true">{{ currentOption().icon }}</mat-icon>
+      <span>{{ compactLabel ? currentOption().label : 'Theme: ' + currentOption().label }}</span>
+      <mat-icon class="!text-base !w-4 !h-4 text-tp-text-muted" aria-hidden="true">
+        {{ menuOpen() ? 'expand_less' : 'expand_more' }}
+      </mat-icon>
+    </button>
+
+    @if (menuOpen()) {
+      <div
+        role="menu"
+        aria-label="Choose theme"
+        class="tp-elevated absolute right-0 z-50 mt-2 w-44 rounded-xl border p-1.5"
+      >
+        @for (opt of options; track opt.value; let idx = $index) {
+          <button
+            #menuOption
+            type="button"
+            role="menuitemradio"
+            [attr.aria-checked]="theme.preference() === opt.value"
+            (click)="select(opt.value)"
+            (keydown)="onMenuKeydown($event, idx)"
+            class="tp-focus-ring flex min-h-[44px] w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-xs font-semibold transition cursor-pointer"
+            [class]="
+              theme.preference() === opt.value
+                ? 'bg-tp-active text-tp-text-active'
+                : 'text-tp-text-secondary hover:bg-tp-hover hover:text-tp-text'
+            "
+          >
+            <span class="inline-flex items-center gap-2">
+              <mat-icon class="!text-base !w-4 !h-4" aria-hidden="true">{{ opt.icon }}</mat-icon>
+              <span>{{ opt.label }}</span>
+            </span>
+            @if (theme.preference() === opt.value) {
+              <mat-icon class="!text-base !w-4 !h-4" aria-hidden="true">check</mat-icon>
+            }
+          </button>
+        }
+      </div>
+    }
+  </div>
+}

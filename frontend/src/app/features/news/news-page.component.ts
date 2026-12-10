@@ -11,12 +11,12 @@ import { MarketService } from '../../core/services/market.service';
   templateUrl: './news-page.component.html',
 })
 export class NewsPageComponent implements OnInit {
-  /** Semantic colors: High = rose, Medium = blue, Low = slate. */
+  /** Semantic colors: High = rose, Medium = blue, Low = neutral. */
   importanceClass(importance: string): string {
     const v = importance.toLowerCase();
-    if (v.includes('high')) return 'bg-rose-500/10 border-rose-500/30 text-rose-300';
-    if (v.includes('medium')) return 'bg-blue-500/10 border-blue-500/25 text-blue-300';
-    return 'bg-slate-700/30 border-slate-600/40 text-slate-300';
+    if (v.includes('high')) return 'bg-tp-negative-bg border-tp-negative-border text-tp-negative';
+    if (v.includes('medium')) return 'bg-tp-info-bg border-tp-info-border text-tp-info';
+    return 'bg-tp-muted border-tp-border-strong text-tp-text-secondary';
   }
 
   private readonly market = inject(MarketService);

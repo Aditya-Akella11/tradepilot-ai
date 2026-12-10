@@ -1,17 +1,32 @@
 <!doctype html>
-<html lang="en" class="dark">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <title>TradePilot AI – Personal Trading Assistant</title>
   <base href="/">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <link rel="icon" type="image/x-icon" href="favicon.ico">
+  <script>
+    (function () {
+      try {
+        var raw = localStorage.getItem('tradepilot-theme');
+        var pref = raw === 'light' || raw === 'dark' || raw === 'system' ? raw : 'system';
+        var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+        var resolved = pref === 'system' ? (prefersDark ? 'dark' : 'light') : pref;
+        var root = document.documentElement;
+        root.classList.toggle('dark', resolved === 'dark');
+        root.classList.toggle('light', resolved === 'light');
+        root.setAttribute('data-theme', resolved);
+        root.style.colorScheme = resolved;
+      } catch (e) {}
+    })();
+  </script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
   <link href="https://fonts.googleapis.com/icon?family=Material+Icons" rel="stylesheet">
 </head>
-<body class="bg-[#070d1a] text-slate-100 antialiased selection:bg-blue-500/30 selection:text-blue-100">
+<body class="antialiased">
   <app-root></app-root>
 </body>
 </html>

@@ -1,3 +1,21 @@
 :host {
   display: block;
 }
+
+.tp-mobile-bottom-nav {
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+.tp-main-shell {
+  padding-bottom: calc(5.75rem + env(safe-area-inset-bottom));
+}
+
+@media (min-width: 1024px) {
+  .tp-main-shell {
+    padding-bottom: 1.75rem;
+  }
+}
+
+.tp-more-drawer-sheet {
+  padding-bottom: calc(1rem + env(safe-area-inset-bottom));
+}

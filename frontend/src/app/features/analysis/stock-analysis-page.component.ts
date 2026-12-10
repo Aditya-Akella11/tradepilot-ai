@@ -306,18 +306,18 @@ export class StockAnalysisPageComponent implements OnInit, OnDestroy {
 
   toneBadgeClass(tone: 'positive' | 'neutral' | 'negative' | 'caution'): string {
     const map = {
-      positive: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
-      neutral: 'bg-blue-500/15 text-blue-300 border-blue-500/30',
-      caution: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
-      negative: 'bg-rose-500/15 text-rose-300 border-rose-500/30',
+      positive: 'bg-tp-positive-bg text-tp-positive border-tp-positive-border',
+      neutral: 'bg-tp-info-bg text-tp-info border-tp-info-border',
+      caution: 'bg-tp-warning-bg text-tp-warning border-tp-warning-border',
+      negative: 'bg-tp-negative-bg text-tp-negative border-tp-negative-border',
     };
     return `inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${map[tone]}`;
   }
 
   priceMoveClass(pnlPercent: number): string {
-    if (pnlPercent > 0) return 'text-emerald-300';
-    if (pnlPercent < 0) return 'text-rose-300';
-    return 'text-slate-300';
+    if (pnlPercent > 0) return 'text-tp-positive';
+    if (pnlPercent < 0) return 'text-tp-negative';
+    return 'text-tp-text-secondary';
   }
 
   priceMoveSymbol(pnlPercent: number): string {
@@ -327,9 +327,15 @@ export class StockAnalysisPageComponent implements OnInit, OnDestroy {
   }
 
   riskClass(level: string): string {
-    if (level === 'High') return 'bg-rose-500/15 text-rose-300 border-rose-500/40';
-    if (level === 'Elevated') return 'bg-amber-500/15 text-amber-300 border-amber-500/40';
-    if (level === 'Moderate') return 'bg-blue-500/15 text-blue-300 border-blue-500/40';
-    return 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40';
+    if (level === 'High') {
+      return 'bg-tp-negative-bg text-tp-negative border-tp-negative-border';
+    }
+    if (level === 'Elevated') {
+      return 'bg-tp-warning-bg text-tp-warning border-tp-warning-border';
+    }
+    if (level === 'Moderate') {
+      return 'bg-tp-info-bg text-tp-info border-tp-info-border';
+    }
+    return 'bg-tp-positive-bg text-tp-positive border-tp-positive-border';
   }
 }
