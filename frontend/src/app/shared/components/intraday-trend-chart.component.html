@@ -1,25 +1,23 @@
-
-    <div class="space-y-2.5">
-      <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
-        <div class="flex flex-wrap items-center gap-4">
-          <span class="inline-flex items-center gap-1.5 text-slate-300">
-            <span class="h-2 w-2 rounded-full bg-blue-400"></span>
-            S&amp;P 500
-          </span>
-          <span class="inline-flex items-center gap-1.5 text-slate-300">
-            <span class="h-2 w-2 rounded-full bg-emerald-400"></span>
-            Nasdaq
-          </span>
-          <span class="inline-flex items-center gap-1.5 text-slate-300">
-            <span class="h-2 w-2 rounded-full bg-amber-400"></span>
-            Dow
-          </span>
-        </div>
-        <span class="text-[11px] text-slate-400">Index Proxy ETFs - Recent Daily Closes (%)</span>
-      </div>
-      <div
-        #chartContainer
-        class="w-full overflow-hidden rounded-xl border border-slate-800/80 bg-[#091020]"
-      ></div>
+<div class="space-y-2.5">
+  <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+    <div class="flex flex-wrap items-center gap-4">
+      <span class="inline-flex items-center gap-1.5 text-tp-text-secondary">
+        <span class="h-2 w-2 rounded-full bg-tp-info-solid"></span>
+        S&amp;P 500
+      </span>
+      <span class="inline-flex items-center gap-1.5 text-tp-text-secondary">
+        <span class="h-2 w-2 rounded-full bg-tp-positive-solid"></span>
+        Nasdaq
+      </span>
+      <span class="inline-flex items-center gap-1.5 text-tp-text-secondary">
+        <span class="h-2 w-2 rounded-full bg-tp-warning-solid"></span>
+        Dow
+      </span>
     </div>
-  
+    <span class="text-[11px] text-tp-text-muted">Index Proxy ETFs - Recent Daily Closes (%)</span>
+  </div>
+  <div
+    #chartContainer
+    class="w-full overflow-hidden rounded-xl border border-tp-chart-border bg-tp-chart-bg"
+  ></div>
+</div>

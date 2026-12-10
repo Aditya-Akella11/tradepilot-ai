@@ -8,12 +8,16 @@ import {
   OnDestroy,
   SimpleChanges,
   ViewChild,
+  effect,
+  inject,
   signal,
 } from '@angular/core';
 import {
   ColorType,
   CrosshairMode,
   IChartApi,
+  IPriceLine,
+  ISeriesApi,
   LineStyle,
   Time,
   createChart,
@@ -21,10 +25,84 @@ import {
 import {
   CandleBar,
   IndicatorSeriesPoint,
-  IntradayPoint,
   IntradayCandlePoint,
+  IntradayPoint,
   Timeframe,
 } from '../../core/models/api.models';
+import { ResolvedTheme, ThemeService } from '../../core/services/theme.service';
+
+export interface ChartThemePalette {
+  background: string;
+  text: string;
+  grid: string;
+  border: string;
+  crosshair: string;
+  zeroLine: string;
+  up: string;
+  upTop: string;
+  upBottom: string;
+  down: string;
+  downTop: string;
+  downBottom: string;
+  sma20: string;
+  sma50: string;
+  rsi: string;
+  rsiOverbought: string;
+  rsiOversold: string;
+  macd: string;
+  macdSignal: string;
+  volAvg: string;
+}
+
+export function getChartPalette(theme: ResolvedTheme): ChartThemePalette {
+  if (theme === 'light') {
+    return {
+      background: '#ffffff',
+      text: '#475569',
+      grid: 'rgba(148, 163, 184, 0.26)',
+      border: '#cbd5e1',
+      crosshair: '#64748b',
+      zeroLine: '#94a3b8',
+      up: '#059669',
+      upTop: 'rgba(5, 150, 105, 0.22)',
+      upBottom: 'rgba(5, 150, 105, 0.01)',
+      down: '#e11d48',
+      downTop: 'rgba(225, 29, 72, 0.20)',
+      downBottom: 'rgba(225, 29, 72, 0.01)',
+      sma20: '#2563eb',
+      sma50: '#d97706',
+      rsi: '#2563eb',
+      rsiOverbought: 'rgba(225, 29, 72, 0.75)',
+      rsiOversold: 'rgba(5, 150, 105, 0.75)',
+      macd: '#2563eb',
+      macdSignal: '#d97706',
+      volAvg: '#2563eb',
+    };
+  }
+
+  return {
+    background: '#091020',
+    text: '#94a3b8',
+    grid: 'rgba(30, 41, 59, 0.55)',
+    border: '#1e293b',
+    crosshair: '#64748b',
+    zeroLine: '#334155',
+    up: '#10b981',
+    upTop: 'rgba(16, 185, 129, 0.28)',
+    upBottom: 'rgba(16, 185, 129, 0.01)',
+    down: '#f43f5e',
+    downTop: 'rgba(244, 63, 94, 0.28)',
+    downBottom: 'rgba(244, 63, 94, 0.01)',
+    sma20: '#60a5fa',
+    sma50: '#fbbf24',
+    rsi: '#60a5fa',
+    rsiOverbought: 'rgba(244, 63, 94, 0.7)',
+    rsiOversold: 'rgba(16, 185, 129, 0.7)',
+    macd: '#60a5fa',
+    macdSignal: '#fbbf24',
+    volAvg: '#60a5fa',
+  };
+}
 
 /**
  * Filter stored daily bars to a chart range. Indicator *calculations* are
@@ -33,7 +111,10 @@ import {
  * + last close) as the daily fallback when intraday candles are
  * unavailable; when intraday points exist the price chart uses those.
  */
-export function sliceByTimeframe<T extends { date?: string }>(arr: T[], tf: Timeframe): T[] {
+export function sliceByTimeframe<T extends { date?: string }>(
+  arr: T[],
+  tf: Timeframe
+): T[] {
   if (!arr.length) return arr;
   if (tf === 'ALL') return arr;
   if (tf === 'YTD') {
@@ -65,31 +146,57 @@ export function rangeChangePercent(bars: { close: number }[]): number {
   return first ? ((last - first) / first) * 100 : 0;
 }
 
-function baseChartOptions(height: number) {
+function baseChartOptions(height: number, palette: ChartThemePalette) {
   return {
     height,
     layout: {
-      background: { type: ColorType.Solid, color: '#091020' },
-      textColor: '#94a3b8',
+      background: { type: ColorType.Solid, color: palette.background },
+      textColor: palette.text,
       fontFamily: '"Inter", system-ui, sans-serif',
     },
     grid: {
-      vertLines: { color: 'rgba(30, 41, 59, 0.55)' },
-      horzLines: { color: 'rgba(30, 41, 59, 0.55)' },
+      vertLines: { color: palette.grid },
+      horzLines: { color: palette.grid },
     },
     crosshair: {
       mode: CrosshairMode.Normal,
-      vertLine: { color: '#64748b', style: LineStyle.Dashed },
-      horzLine: { color: '#64748b', style: LineStyle.Dashed },
+      vertLine: { color: palette.crosshair, style: LineStyle.Dashed },
+      horzLine: { color: palette.crosshair, style: LineStyle.Dashed },
     },
     rightPriceScale: {
-      borderColor: '#1e293b',
+      borderColor: palette.border,
     },
     timeScale: {
-      borderColor: '#1e293b',
+      borderColor: palette.border,
       timeVisible: false,
     },
   };
+}
+
+function applyThemeOptionsToChart(
+  chart: IChartApi,
+  palette: ChartThemePalette
+): void {
+  chart.applyOptions({
+    layout: {
+      background: { type: ColorType.Solid, color: palette.background },
+      textColor: palette.text,
+    },
+    grid: {
+      vertLines: { color: palette.grid },
+      horzLines: { color: palette.grid },
+    },
+    crosshair: {
+      vertLine: { color: palette.crosshair },
+      horzLine: { color: palette.crosshair },
+    },
+    rightPriceScale: {
+      borderColor: palette.border,
+    },
+    timeScale: {
+      borderColor: palette.border,
+    },
+  });
 }
 
 @Component({
@@ -98,18 +205,23 @@ function baseChartOptions(height: number) {
   templateUrl: './sparkline-svg.component.html',
 })
 export class SparklineSvgComponent {
+  private readonly themeService = inject(ThemeService);
+
   @Input({ required: true }) data: number[] = [];
   @Input() positive = true;
   @Input() height = 42;
 
   get strokeColor(): string {
-    return this.positive ? '#10b981' : '#f43f5e';
+    const palette = getChartPalette(this.themeService.resolvedTheme());
+    return this.positive ? palette.up : palette.down;
   }
 
   get fillColor(): string {
-    return this.positive
-      ? 'rgba(16, 185, 129, 0.14)'
-      : 'rgba(244, 63, 94, 0.14)';
+    const isLight = this.themeService.resolvedTheme() === 'light';
+    if (this.positive) {
+      return isLight ? 'rgba(5, 150, 105, 0.16)' : 'rgba(16, 185, 129, 0.14)';
+    }
+    return isLight ? 'rgba(225, 29, 72, 0.15)' : 'rgba(244, 63, 94, 0.14)';
   }
 
   get linePoints(): string {
@@ -142,6 +254,8 @@ export class SparklineSvgComponent {
 export class PriceLightweightChartComponent
   implements AfterViewInit, OnChanges, OnDestroy
 {
+  private readonly themeService = inject(ThemeService);
+
   @ViewChild('chartContainer', { static: true })
   containerRef!: ElementRef<HTMLDivElement>;
 
@@ -155,6 +269,10 @@ export class PriceLightweightChartComponent
 
   private chart: IChartApi | null = null;
   private resizeObs: ResizeObserver | null = null;
+  private areaSeriesRef: { api: ISeriesApi<'Area'>; isUp: boolean } | null = null;
+  private candleSeriesRef: ISeriesApi<'Candlestick'> | null = null;
+  private sma20SeriesRef: ISeriesApi<'Line'> | null = null;
+  private sma50SeriesRef: ISeriesApi<'Line'> | null = null;
 
   readonly hoverInfo = signal<{
     date: string;
@@ -162,6 +280,38 @@ export class PriceLightweightChartComponent
     sma20: number | null;
     sma50: number | null;
   }>({ date: '--', close: 0, sma20: null, sma50: null });
+
+  constructor() {
+    effect(() => {
+      const resolved = this.themeService.resolvedTheme();
+      if (!this.chart) return;
+      const palette = getChartPalette(resolved);
+      applyThemeOptionsToChart(this.chart, palette);
+
+      if (this.areaSeriesRef) {
+        const { api, isUp } = this.areaSeriesRef;
+        api.applyOptions({
+          lineColor: isUp ? palette.up : palette.down,
+          topColor: isUp ? palette.upTop : palette.downTop,
+          bottomColor: isUp ? palette.upBottom : palette.downBottom,
+        });
+      }
+      if (this.candleSeriesRef) {
+        this.candleSeriesRef.applyOptions({
+          upColor: palette.up,
+          downColor: palette.down,
+          wickUpColor: palette.up,
+          wickDownColor: palette.down,
+        });
+      }
+      if (this.sma20SeriesRef) {
+        this.sma20SeriesRef.applyOptions({ color: palette.sma20 });
+      }
+      if (this.sma50SeriesRef) {
+        this.sma50SeriesRef.applyOptions({ color: palette.sma50 });
+      }
+    });
+  }
 
   ngAfterViewInit(): void {
     this.renderChart();
@@ -183,17 +333,27 @@ export class PriceLightweightChartComponent
 
   ngOnDestroy(): void {
     this.resizeObs?.disconnect();
+    this.clearSeriesRefs();
     this.chart?.remove();
     this.chart = null;
   }
 
+  private clearSeriesRefs(): void {
+    this.areaSeriesRef = null;
+    this.candleSeriesRef = null;
+    this.sma20SeriesRef = null;
+    this.sma50SeriesRef = null;
+  }
+
   private renderChart(): void {
+    this.clearSeriesRefs();
     this.chart?.remove();
     this.chart = null;
 
     const el = this.containerRef.nativeElement;
     if (!this.history.length || !this.series.length) return;
 
+    const palette = getChartPalette(this.themeService.resolvedTheme());
     const candles = sliceByTimeframe(this.history, this.timeframe);
     const indSlice = sliceByTimeframe(this.series, this.timeframe);
 
@@ -208,8 +368,14 @@ export class PriceLightweightChartComponent
     }
 
     // 1D with real intraday candles: render those instead of daily bars.
-    if (this.timeframe === '1D' && this.intradayPoints && this.intradayPoints.length > 1) {
-      const opts = baseChartOptions(285) as ReturnType<typeof baseChartOptions> & {
+    if (
+      this.timeframe === '1D' &&
+      this.intradayPoints &&
+      this.intradayPoints.length > 1
+    ) {
+      const opts = baseChartOptions(285, palette) as ReturnType<
+        typeof baseChartOptions
+      > & {
         timeScale: Record<string, unknown>;
       };
       const chart = createChart(el, {
@@ -221,11 +387,12 @@ export class PriceLightweightChartComponent
       const pts = this.intradayPoints;
       const isUpPts = pts[pts.length - 1].close >= pts[0].close;
       const area = chart.addAreaSeries({
-        lineColor: isUpPts ? '#10b981' : '#f43f5e',
-        topColor: isUpPts ? 'rgba(16, 185, 129, 0.28)' : 'rgba(244, 63, 94, 0.28)',
-        bottomColor: 'rgba(16, 185, 129, 0.01)',
+        lineColor: isUpPts ? palette.up : palette.down,
+        topColor: isUpPts ? palette.upTop : palette.downTop,
+        bottomColor: isUpPts ? palette.upBottom : palette.downBottom,
         lineWidth: 2,
       });
+      this.areaSeriesRef = { api: area, isUp: isUpPts };
       area.setData(
         pts.map((pt) => ({
           time: (Math.floor(new Date(pt.time).getTime() / 1000) as unknown) as Time,
@@ -233,13 +400,18 @@ export class PriceLightweightChartComponent
         }))
       );
       const last = pts[pts.length - 1];
-      this.hoverInfo.set({ date: last.time, close: last.close, sma20: null, sma50: null });
+      this.hoverInfo.set({
+        date: last.time,
+        close: last.close,
+        sma20: null,
+        sma50: null,
+      });
       chart.timeScale().fitContent();
       return;
     }
 
     const chart = createChart(el, {
-      ...baseChartOptions(285),
+      ...baseChartOptions(285, palette),
       width: el.clientWidth || 640,
     });
     this.chart = chart;
@@ -249,12 +421,13 @@ export class PriceLightweightChartComponent
 
     if (this.chartStyle === 'candles') {
       const candleSeries = chart.addCandlestickSeries({
-        upColor: '#10b981',
-        downColor: '#f43f5e',
+        upColor: palette.up,
+        downColor: palette.down,
         borderVisible: false,
-        wickUpColor: '#10b981',
-        wickDownColor: '#f43f5e',
+        wickUpColor: palette.up,
+        wickDownColor: palette.down,
       });
+      this.candleSeriesRef = candleSeries;
       candleSeries.setData(
         candles.map((c) => ({
           time: c.date as Time,
@@ -266,15 +439,12 @@ export class PriceLightweightChartComponent
       );
     } else {
       const areaSeries = chart.addAreaSeries({
-        lineColor: isUp ? '#10b981' : '#f43f5e',
-        topColor: isUp
-          ? 'rgba(16, 185, 129, 0.28)'
-          : 'rgba(244, 63, 94, 0.28)',
-        bottomColor: isUp
-          ? 'rgba(16, 185, 129, 0.01)'
-          : 'rgba(244, 63, 94, 0.01)',
+        lineColor: isUp ? palette.up : palette.down,
+        topColor: isUp ? palette.upTop : palette.downTop,
+        bottomColor: isUp ? palette.upBottom : palette.downBottom,
         lineWidth: 2,
       });
+      this.areaSeriesRef = { api: areaSeries, isUp };
       areaSeries.setData(
         candles.map((c) => ({
           time: c.date as Time,
@@ -285,11 +455,12 @@ export class PriceLightweightChartComponent
 
     if (this.showSma20) {
       const sma20Series = chart.addLineSeries({
-        color: '#60a5fa',
+        color: palette.sma20,
         lineWidth: 2,
         lineStyle: LineStyle.Dashed,
         priceLineVisible: false,
       });
+      this.sma20SeriesRef = sma20Series;
       sma20Series.setData(
         indSlice
           .filter((p) => p.sma20 !== null)
@@ -299,10 +470,11 @@ export class PriceLightweightChartComponent
 
     if (this.showSma50) {
       const sma50Series = chart.addLineSeries({
-        color: '#fbbf24',
+        color: palette.sma50,
         lineWidth: 2,
         priceLineVisible: false,
       });
+      this.sma50SeriesRef = sma50Series;
       sma50Series.setData(
         indSlice
           .filter((p) => p.sma50 !== null)
@@ -347,6 +519,8 @@ export class PriceLightweightChartComponent
 export class IndicatorLightweightChartComponent
   implements AfterViewInit, OnChanges, OnDestroy
 {
+  private readonly themeService = inject(ThemeService);
+
   @ViewChild('chartContainer', { static: true })
   containerRef!: ElementRef<HTMLDivElement>;
 
@@ -357,6 +531,28 @@ export class IndicatorLightweightChartComponent
 
   private chart: IChartApi | null = null;
   private resizeObs: ResizeObserver | null = null;
+  private rsiLineRef: ISeriesApi<'Line'> | null = null;
+  private rsiOverboughtLine: IPriceLine | null = null;
+  private rsiOversoldLine: IPriceLine | null = null;
+  private macdLineRef: ISeriesApi<'Line'> | null = null;
+  private macdSignalRef: ISeriesApi<'Line'> | null = null;
+  private avgVolPriceLine: IPriceLine | null = null;
+
+  constructor() {
+    effect(() => {
+      const resolved = this.themeService.resolvedTheme();
+      if (!this.chart) return;
+      const palette = getChartPalette(resolved);
+      applyThemeOptionsToChart(this.chart, palette);
+
+      this.rsiLineRef?.applyOptions({ color: palette.rsi });
+      this.rsiOverboughtLine?.applyOptions({ color: palette.rsiOverbought });
+      this.rsiOversoldLine?.applyOptions({ color: palette.rsiOversold });
+      this.macdLineRef?.applyOptions({ color: palette.macd });
+      this.macdSignalRef?.applyOptions({ color: palette.macdSignal });
+      this.avgVolPriceLine?.applyOptions({ color: palette.volAvg });
+    });
+  }
 
   ngAfterViewInit(): void {
     this.renderChart();
@@ -378,45 +574,58 @@ export class IndicatorLightweightChartComponent
 
   ngOnDestroy(): void {
     this.resizeObs?.disconnect();
+    this.clearSeriesRefs();
     this.chart?.remove();
     this.chart = null;
   }
 
+  private clearSeriesRefs(): void {
+    this.rsiLineRef = null;
+    this.rsiOverboughtLine = null;
+    this.rsiOversoldLine = null;
+    this.macdLineRef = null;
+    this.macdSignalRef = null;
+    this.avgVolPriceLine = null;
+  }
+
   private renderChart(): void {
+    this.clearSeriesRefs();
     this.chart?.remove();
     this.chart = null;
     if (!this.series.length) return;
 
+    const palette = getChartPalette(this.themeService.resolvedTheme());
     const el = this.containerRef.nativeElement;
     const slice = sliceByTimeframe(this.series, this.timeframe);
 
     const chart = createChart(el, {
-      ...baseChartOptions(145),
+      ...baseChartOptions(145, palette),
       width: el.clientWidth || 480,
     });
     this.chart = chart;
 
     if (this.mode === 'rsi') {
       const rsiLine = chart.addLineSeries({
-        color: '#60a5fa',
+        color: palette.rsi,
         lineWidth: 2,
       });
+      this.rsiLineRef = rsiLine;
       rsiLine.setData(
         slice
           .filter((p) => p.rsi14 !== null)
           .map((p) => ({ time: p.date as Time, value: p.rsi14 as number }))
       );
-      rsiLine.createPriceLine({
+      this.rsiOverboughtLine = rsiLine.createPriceLine({
         price: 70,
-        color: 'rgba(244, 63, 94, 0.7)',
+        color: palette.rsiOverbought,
         lineWidth: 1,
         lineStyle: LineStyle.Dashed,
         axisLabelVisible: true,
         title: '70',
       });
-      rsiLine.createPriceLine({
+      this.rsiOversoldLine = rsiLine.createPriceLine({
         price: 30,
-        color: 'rgba(16, 185, 129, 0.7)',
+        color: palette.rsiOversold,
         lineWidth: 1,
         lineStyle: LineStyle.Dashed,
         axisLabelVisible: true,
@@ -439,20 +648,22 @@ export class IndicatorLightweightChartComponent
           }))
       );
       const macdLine = chart.addLineSeries({
-        color: '#60a5fa',
+        color: palette.macd,
         lineWidth: 2,
         priceLineVisible: false,
       });
+      this.macdLineRef = macdLine;
       macdLine.setData(
         slice
           .filter((p) => p.macd !== null)
           .map((p) => ({ time: p.date as Time, value: p.macd as number }))
       );
       const sigLine = chart.addLineSeries({
-        color: '#fbbf24',
+        color: palette.macdSignal,
         lineWidth: 2,
         priceLineVisible: false,
       });
+      this.macdSignalRef = sigLine;
       sigLine.setData(
         slice
           .filter((p) => p.macd_signal !== null)
@@ -479,9 +690,9 @@ export class IndicatorLightweightChartComponent
         })
       );
       if (this.avgVolume20 > 0) {
-        volSeries.createPriceLine({
+        this.avgVolPriceLine = volSeries.createPriceLine({
           price: this.avgVolume20,
-          color: '#60a5fa',
+          color: palette.volAvg,
           lineWidth: 1,
           lineStyle: LineStyle.Dashed,
           axisLabelVisible: true,
@@ -502,6 +713,8 @@ export class IndicatorLightweightChartComponent
 export class IntradayTrendChartComponent
   implements AfterViewInit, OnChanges, OnDestroy
 {
+  private readonly themeService = inject(ThemeService);
+
   @ViewChild('chartContainer', { static: true })
   containerRef!: ElementRef<HTMLDivElement>;
 
@@ -509,6 +722,24 @@ export class IntradayTrendChartComponent
 
   private chart: IChartApi | null = null;
   private resizeObs: ResizeObserver | null = null;
+  private spSeries: ISeriesApi<'Line'> | null = null;
+  private nqSeries: ISeriesApi<'Line'> | null = null;
+  private djSeries: ISeriesApi<'Line'> | null = null;
+  private zeroPriceLine: IPriceLine | null = null;
+
+  constructor() {
+    effect(() => {
+      const resolved = this.themeService.resolvedTheme();
+      if (!this.chart) return;
+      const palette = getChartPalette(resolved);
+      applyThemeOptionsToChart(this.chart, palette);
+
+      this.spSeries?.applyOptions({ color: palette.sma20 });
+      this.nqSeries?.applyOptions({ color: palette.up });
+      this.djSeries?.applyOptions({ color: palette.sma50 });
+      this.zeroPriceLine?.applyOptions({ color: palette.zeroLine });
+    });
+  }
 
   ngAfterViewInit(): void {
     this.renderChart();
@@ -530,20 +761,34 @@ export class IntradayTrendChartComponent
 
   ngOnDestroy(): void {
     this.resizeObs?.disconnect();
+    this.clearSeriesRefs();
     this.chart?.remove();
     this.chart = null;
   }
 
+  private clearSeriesRefs(): void {
+    this.spSeries = null;
+    this.nqSeries = null;
+    this.djSeries = null;
+    this.zeroPriceLine = null;
+  }
+
   private renderChart(): void {
+    this.clearSeriesRefs();
     this.chart?.remove();
     this.chart = null;
     if (!this.points.length) return;
 
+    const palette = getChartPalette(this.themeService.resolvedTheme());
     const el = this.containerRef.nativeElement;
     const chart = createChart(el, {
-      ...baseChartOptions(165),
+      ...baseChartOptions(165, palette),
       width: el.clientWidth || 480,
-      timeScale: { borderColor: '#1e293b', timeVisible: true, secondsVisible: false },
+      timeScale: {
+        borderColor: palette.border,
+        timeVisible: true,
+        secondsVisible: false,
+      },
     });
     this.chart = chart;
 
@@ -554,18 +799,35 @@ export class IntradayTrendChartComponent
       return Math.floor(d / 1000) as Time;
     };
 
-    const sp = chart.addLineSeries({ color: '#60a5fa', lineWidth: 2, priceLineVisible: false });
+    const sp = chart.addLineSeries({
+      color: palette.sma20,
+      lineWidth: 2,
+      priceLineVisible: false,
+    });
     sp.setData(this.points.map((p) => ({ time: toTs(p.time), value: p.sp500 })));
+    this.spSeries = sp;
 
-    const nq = chart.addLineSeries({ color: '#10b981', lineWidth: 2, priceLineVisible: false });
-    nq.setData(this.points.map((p) => ({ time: toTs(p.time), value: p.nasdaq })));
+    const nq = chart.addLineSeries({
+      color: palette.up,
+      lineWidth: 2,
+      priceLineVisible: false,
+    });
+    nq.setData(
+      this.points.map((p) => ({ time: toTs(p.time), value: p.nasdaq }))
+    );
+    this.nqSeries = nq;
 
-    const dj = chart.addLineSeries({ color: '#fbbf24', lineWidth: 2, priceLineVisible: false });
+    const dj = chart.addLineSeries({
+      color: palette.sma50,
+      lineWidth: 2,
+      priceLineVisible: false,
+    });
     dj.setData(this.points.map((p) => ({ time: toTs(p.time), value: p.dow })));
+    this.djSeries = dj;
 
-    sp.createPriceLine({
+    this.zeroPriceLine = sp.createPriceLine({
       price: 0,
-      color: '#334155',
+      color: palette.zeroLine,
       lineWidth: 1,
       lineStyle: LineStyle.Dashed,
       axisLabelVisible: false,

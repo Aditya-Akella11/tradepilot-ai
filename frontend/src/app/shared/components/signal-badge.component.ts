@@ -18,10 +18,10 @@ export class SignalBadgeComponent {
 
   get classes(): string {
     const map: Record<SignalType, string> = {
-      BUY: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35',
-      HOLD: 'bg-blue-500/15 text-blue-300 border-blue-500/35',
-      WATCH: 'bg-amber-500/15 text-amber-300 border-amber-500/35',
-      SELL: 'bg-rose-500/15 text-rose-300 border-rose-500/35',
+      BUY: 'bg-tp-positive-bg text-tp-positive border-tp-positive-border',
+      HOLD: 'bg-tp-info-bg text-tp-info border-tp-info-border',
+      WATCH: 'bg-tp-warning-bg text-tp-warning border-tp-warning-border',
+      SELL: 'bg-tp-negative-bg text-tp-negative border-tp-negative-border',
     };
     const pad =
       this.size === 'md'
@@ -32,10 +32,10 @@ export class SignalBadgeComponent {
 
   get dotClass(): string {
     const dots: Record<SignalType, string> = {
-      BUY: 'bg-emerald-400',
-      HOLD: 'bg-blue-400',
-      WATCH: 'bg-amber-400',
-      SELL: 'bg-rose-400',
+      BUY: 'bg-tp-positive-solid',
+      HOLD: 'bg-tp-info-solid',
+      WATCH: 'bg-tp-warning-solid',
+      SELL: 'bg-tp-negative-solid',
     };
     return `h-1.5 w-1.5 rounded-full ${dots[this.signal]}`;
   }
@@ -51,9 +51,9 @@ export class TrendBiasBadgeComponent {
 
   get classes(): string {
     const map: Record<TrendBias, string> = {
-      Bullish: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
-      Neutral: 'bg-blue-500/15 text-blue-300 border-blue-500/30',
-      Bearish: 'bg-rose-500/15 text-rose-300 border-rose-500/30',
+      Bullish: 'bg-tp-positive-bg text-tp-positive border-tp-positive-border',
+      Neutral: 'bg-tp-info-bg text-tp-info border-tp-info-border',
+      Bearish: 'bg-tp-negative-bg text-tp-negative border-tp-negative-border',
     };
     return `inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-medium ${map[this.bias]}`;
   }
@@ -69,12 +69,11 @@ export class RiskBadgeComponent {
 
   get classes(): string {
     const map: Record<RiskLevel, string> = {
-      Low: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
-      Moderate: 'bg-blue-500/15 text-blue-300 border-blue-500/30',
-      Elevated: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
-      High: 'bg-rose-500/15 text-rose-300 border-rose-500/30',
+      Low: 'bg-tp-positive-bg text-tp-positive border-tp-positive-border',
+      Moderate: 'bg-tp-info-bg text-tp-info border-tp-info-border',
+      Elevated: 'bg-tp-warning-bg text-tp-warning border-tp-warning-border',
+      High: 'bg-tp-negative-bg text-tp-negative border-tp-negative-border',
     };
     return `inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-medium ${map[this.level]}`;
   }
 }
-

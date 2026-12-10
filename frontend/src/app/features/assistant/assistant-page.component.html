@@ -1,119 +1,141 @@
+<div class="space-y-6">
+  <div>
+    <h1 class="text-2xl sm:text-3xl font-bold tracking-tight text-tp-text">AI Trading Assistant</h1>
+    <p class="mt-1 text-sm text-tp-text-muted">
+      Plain-English explanations generated from the indicators actually computed for each stock.
+      Educational analysis only - not financial advice, and this app never places trades.
+    </p>
+  </div>
 
-    <div class="space-y-6">
-      <div>
-        <h1 class="text-2xl sm:text-3xl font-bold tracking-tight text-white">AI Trading Assistant</h1>
-        <p class="mt-1 text-sm text-slate-400">
-          Plain-English explanations generated from the indicators actually computed for each detail()!.
-          Educational analysis only - not financial advice, and this app never places trades.
-        </p>
+  <div class="flex flex-col gap-3 sm:flex-row">
+    <form (ngSubmit)="loadTicker()" class="flex gap-2">
+      <input
+        type="text"
+        [(ngModel)]="tickerInput"
+        name="tickerInput"
+        placeholder="Ticker, e.g. AAPL"
+        class="tp-input min-w-0 flex-1 sm:flex-none sm:w-44 rounded-xl border px-3.5 py-2 text-sm uppercase placeholder:normal-case"
+      />
+      <button type="submit" class="tp-focus-ring min-h-[44px] shrink-0 rounded-xl bg-tp-info-solid px-4 py-2 text-sm font-semibold text-white hover:brightness-110 cursor-pointer">
+        Analyze
+      </button>
+    </form>
+    <button
+      type="button"
+      (click)="router.navigate(['/analysis', ticker()])"
+      class="tp-focus-ring min-h-[44px] rounded-xl border border-tp-border-strong bg-tp-elevated px-4 py-2 text-sm font-medium text-tp-text-secondary hover:border-tp-border-active hover:text-tp-text cursor-pointer"
+    >
+      Open full charts for {{ ticker() }}
+    </button>
+  </div>
+
+  @if (loading()) {
+    <div class="tp-card rounded-2xl border p-12 text-center text-sm text-tp-text-muted" role="status" aria-live="polite">
+      Loading {{ ticker() }} and computing its indicators...
+      <div class="mt-1 text-xs text-tp-text-faint">A ticker opened for the first time may take longer - its real history is being fetched and stored.</div>
+    </div>
+  } @else if (errorMsg()) {
+    <div class="rounded-xl border border-tp-negative-border bg-tp-negative-bg px-4 py-3 text-sm text-tp-negative" role="alert">{{ errorMsg() }}</div>
+  } @else if (detail()) {
+    <section
+      class="tp-card rounded-2xl border p-5 space-y-4"
+      [ngClass]="
+        detail()!.signal === 'BUY'
+          ? 'border-tp-positive-border'
+          : detail()!.signal === 'SELL'
+          ? 'border-tp-negative-border'
+          : detail()!.signal === 'WATCH'
+          ? 'border-tp-warning-border'
+          : 'border-tp-info-border'
+      "
+    >
+      <div class="flex flex-wrap items-center gap-2.5">
+        <span class="rounded-lg border border-tp-info-border bg-tp-info-bg px-2.5 py-1 font-mono text-sm font-bold text-tp-info">{{ detail()!.ticker }}</span>
+        <h2 class="text-xl font-bold text-tp-text">{{ detail()!.name }}</h2>
+        <app-signal-badge [signal]="detail()!.signal" size="md" />
+        <span
+          class="rounded-full border border-tp-horizon-border bg-tp-horizon-bg px-2.5 py-1 text-[11px] font-semibold text-tp-horizon"
+          [title]="detail()!.signal_breakdown.horizon_detail"
+        >{{ detail()!.signal_breakdown.horizon_label }}</span>
+        <app-trend-bias-badge [bias]="detail()!.trend_bias" />
+        <app-risk-badge [level]="detail()!.risk_level" />
       </div>
-
-      <div class="flex flex-col gap-3 sm:flex-row">
-        <form (ngSubmit)="loadTicker()" class="flex gap-2">
-          <input
-            type="text" [(ngModel)]="tickerInput" name="tickerInput"
-            placeholder="Ticker, e.g. AAPL"
-            class="w-44 rounded-xl border border-slate-700 bg-[#0d1526] px-3.5 py-2 text-sm uppercase text-white placeholder:normal-case placeholder:text-slate-500 focus:border-blue-500 focus:outline-none"
-          />
-          <button type="submit" class="rounded-xl bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-500 cursor-pointer">
-            Analyze
-          </button>
-        </form>
-        <button type="button" (click)="router.navigate(['/analysis', ticker()])"
-          class="rounded-xl border border-slate-700 bg-[#0f192e] px-4 py-2 text-sm font-medium text-slate-200 hover:border-blue-500/50 cursor-pointer">
-          Open full charts for {{ ticker() }}
-        </button>
+      <div class="text-2xl font-bold text-tp-text tabular-nums">
+        ${{ detail()!.price | number:'1.2-2' }}
+        <span class="text-sm font-semibold" [class]="detail()!.change >= 0 ? 'text-tp-positive' : 'text-tp-negative'">
+          {{ detail()!.change_percent >= 0 ? '▲ +' : '▼ ' }}{{ detail()!.change_percent | number:'1.2-2' }}% latest session
+        </span>
       </div>
+      <p class="text-sm leading-relaxed text-tp-text-secondary">{{ detail()!.ai_summary }}</p>
 
-      @if (loading()) {
-        <div class="rounded-2xl border border-slate-800 bg-[#0d1526] p-12 text-center text-sm text-slate-400">
-          Loading {{ ticker() }} and computing its indicators...
-          <div class="mt-1 text-xs text-slate-500">A ticker opened for the first time may take longer - its real history is being fetched and stored.</div>
-        </div>
-      } @else if (errorMsg()) {
-        <div class="rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-sm text-rose-200">{{ errorMsg() }}</div>
-      } @else if (detail()) {
-        <section class="rounded-2xl border border-slate-800/90 bg-[#0d1526] p-5 space-y-4" [ngClass]="detail()!.signal === 'BUY' ? 'border-emerald-500/40' : detail()!.signal === 'SELL' ? 'border-rose-500/40' : detail()!.signal === 'WATCH' ? 'border-amber-500/40' : 'border-blue-500/40'">
-          <div class="flex flex-wrap items-center gap-2.5">
-            <span class="rounded-lg border border-blue-500/30 bg-blue-500/10 px-2.5 py-1 font-mono text-sm font-bold text-blue-300">{{ detail()!.ticker }}</span>
-            <h2 class="text-xl font-bold text-white">{{ detail()!.name }}</h2>
-            <app-signal-badge [signal]="detail()!.signal" size="md" />
-                <span class="rounded-full border border-violet-500/30 bg-violet-500/10 px-2.5 py-1 text-[11px] font-semibold text-violet-200" [title]="detail()!.signal_breakdown.horizon_detail">{{ detail()!.signal_breakdown.horizon_label }}</span>
-            <app-trend-bias-badge [bias]="detail()!.trend_bias" />
-            <app-risk-badge [level]="detail()!.risk_level" />
-          </div>
-          <div class="text-2xl font-bold text-white tabular-nums">
-            ${{ detail()!.price | number:'1.2-2' }}
-            <span class="text-sm font-semibold" [class]="detail()!.change >= 0 ? 'text-emerald-400' : 'text-rose-400'">
-              {{ detail()!.change_percent >= 0 ? '▲ +' : '▼ ' }}{{ detail()!.change_percent | number:'1.2-2' }}% latest session
-            </span>
-          </div>
-          <p class="text-sm leading-relaxed text-slate-300">{{ detail()!.ai_summary }}</p>
-
-          <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
-            <div class="rounded-xl border border-emerald-500/25 bg-[#091020] p-4">
-              <h3 class="text-sm font-semibold text-emerald-300">What looks positive (from the numbers)</h3>
-              @if (detail()!.key_bullish_points.length === 0) {
-                <p class="mt-2 text-xs text-slate-400">No positive indicator conditions are currently met for this detail()!.</p>
-              } @else {
-                <ul class="mt-2 list-disc space-y-1.5 pl-4 text-xs leading-relaxed text-slate-300">
-                  @for (pt of detail()!.key_bullish_points; track pt) { <li>{{ pt }}</li> }
-                </ul>
-              }
-            </div>
-            <div class="rounded-xl border border-amber-500/25 bg-[#091020] p-4">
-              <h3 class="text-sm font-semibold text-amber-300">Risks &amp; warnings (from the numbers)</h3>
-              <ul class="mt-2 list-disc space-y-1.5 pl-4 text-xs leading-relaxed text-slate-300">
-                @for (w of detail()!.risk_warnings; track w) { <li>{{ w }}</li> }
-              </ul>
-            </div>
-          </div>
-
-          @if (detail()!.opportunities.length) {
-            <div>
-              <h3 class="text-sm font-semibold text-white">Opportunities to watch</h3>
-              <div class="mt-2 grid grid-cols-1 gap-3 md:grid-cols-2">
-                @for (opp of detail()!.opportunities; track opp.title) {
-                  <div class="rounded-xl border border-slate-800 bg-[#091020] p-4">
-                    <div class="text-[11px] font-semibold uppercase tracking-wide text-blue-300">{{ opp.type }}</div>
-                    <div class="mt-1 text-sm font-semibold text-slate-100">{{ opp.title }}</div>
-                    <p class="mt-1 text-xs leading-relaxed text-slate-400">{{ opp.description }}</p>
-                    <div class="mt-2 text-xs font-medium text-slate-300">Level: {{ opp.trigger_price_range }}</div>
-                  </div>
-                }
-              </div>
-            </div>
+      <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
+        <div class="tp-panel rounded-xl border border-tp-positive-border p-4">
+          <h3 class="text-sm font-semibold text-tp-positive">What looks positive (from the numbers)</h3>
+          @if (detail()!.key_bullish_points.length === 0) {
+            <p class="mt-2 text-xs text-tp-text-muted">No positive indicator conditions are currently met for this stock.</p>
+          } @else {
+            <ul class="mt-2 list-disc space-y-1.5 pl-4 text-xs leading-relaxed text-tp-text-secondary">
+              @for (pt of detail()!.key_bullish_points; track pt) { <li>{{ pt }}</li> }
+            </ul>
           }
+        </div>
+        <div class="tp-panel rounded-xl border border-tp-warning-border p-4">
+          <h3 class="text-sm font-semibold text-tp-warning">Risks &amp; warnings (from the numbers)</h3>
+          <ul class="mt-2 list-disc space-y-1.5 pl-4 text-xs leading-relaxed text-tp-text-secondary">
+            @for (w of detail()!.risk_warnings; track w) { <li>{{ w }}</li> }
+          </ul>
+        </div>
+      </div>
 
-          <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            <div class="rounded-xl border border-slate-800 bg-[#091020] p-3"><div class="text-[11px] text-slate-400">RSI (14)</div><div class="mt-1 text-base font-bold text-white tabular-nums">{{ detail()!.indicators.latest_rsi14 | number:'1.1-1' }}</div></div>
-            <div class="rounded-xl border border-slate-800 bg-[#091020] p-3"><div class="text-[11px] text-slate-400">MACD</div><div class="mt-1 text-base font-bold text-white tabular-nums">{{ detail()!.indicators.latest_macd | number:'1.2-2' }}</div></div>
-            <div class="rounded-xl border border-slate-800 bg-[#091020] p-3"><div class="text-[11px] text-slate-400">20-Day Avg</div><div class="mt-1 text-base font-bold text-white tabular-nums">${{ detail()!.indicators.latest_sma20 | number:'1.2-2' }}</div></div>
-            <div class="rounded-xl border border-slate-800 bg-[#091020] p-3"><div class="text-[11px] text-slate-400">50-Day Avg</div><div class="mt-1 text-base font-bold text-white tabular-nums">${{ detail()!.indicators.latest_sma50 | number:'1.2-2' }}</div></div>
-          </div>
-        </section>
-
-        <p class="text-[11px] leading-relaxed text-slate-500">{{ detail()!.signal_breakdown.short_term_note }}</p>
-        <app-signal-breakdown [breakdown]="detail()!.signal_breakdown" />
-
-        <section class="rounded-2xl border border-slate-800/90 bg-[#0d1526] p-5 space-y-4">
-          <h3 class="text-base font-semibold text-white">Ask about {{ detail()!.ticker }}</h3>
-          <div class="flex flex-wrap gap-2">
-            @for (q of presetQuestions; track q) {
-              <button type="button" (click)="ask(q)" class="rounded-lg border border-slate-700 bg-[#091020] px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-blue-500/50 cursor-pointer">{{ q }}</button>
+      @if (detail()!.opportunities.length) {
+        <div>
+          <h3 class="text-sm font-semibold text-tp-text">Opportunities to watch</h3>
+          <div class="mt-2 grid grid-cols-1 gap-3 md:grid-cols-2">
+            @for (opp of detail()!.opportunities; track opp.title) {
+              <div class="tp-panel rounded-xl border p-4">
+                <div class="text-[11px] font-semibold uppercase tracking-wide text-tp-info">{{ opp.type }}</div>
+                <div class="mt-1 text-sm font-semibold text-tp-text">{{ opp.title }}</div>
+                <p class="mt-1 text-xs leading-relaxed text-tp-text-muted">{{ opp.description }}</p>
+                <div class="mt-2 text-xs font-medium text-tp-text-secondary">Level: {{ opp.trigger_price_range }}</div>
+              </div>
             }
           </div>
-          <form (ngSubmit)="ask(customQuestion)" class="flex gap-2">
-            <input type="text" [(ngModel)]="customQuestion" name="customQuestion" placeholder="Ask your own question..."
-              class="flex-1 rounded-xl border border-slate-700 bg-[#091020] px-3.5 py-2 text-sm text-white placeholder:text-slate-500 focus:border-blue-500 focus:outline-none" />
-            <button type="submit" class="rounded-xl bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-500 cursor-pointer">Ask</button>
-          </form>
-          @if (asking()) {
-            <div class="text-sm text-slate-400">Thinking from the computed indicators...</div>
-          } @else if (answer()) {
-            <div class="rounded-xl border border-blue-500/25 bg-blue-500/5 px-4 py-3 text-sm leading-relaxed text-slate-200">{{ answer() }}</div>
-          }
-        </section>
+        </div>
       }
-    </div>
-  
+
+      <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div class="tp-panel rounded-xl border p-3"><div class="text-[11px] text-tp-text-muted">RSI (14)</div><div class="mt-1 text-base font-bold text-tp-text tabular-nums">{{ detail()!.indicators.latest_rsi14 | number:'1.1-1' }}</div></div>
+        <div class="tp-panel rounded-xl border p-3"><div class="text-[11px] text-tp-text-muted">MACD</div><div class="mt-1 text-base font-bold text-tp-text tabular-nums">{{ detail()!.indicators.latest_macd | number:'1.2-2' }}</div></div>
+        <div class="tp-panel rounded-xl border p-3"><div class="text-[11px] text-tp-text-muted">20-Day Avg</div><div class="mt-1 text-base font-bold text-tp-text tabular-nums">${{ detail()!.indicators.latest_sma20 | number:'1.2-2' }}</div></div>
+        <div class="tp-panel rounded-xl border p-3"><div class="text-[11px] text-tp-text-muted">50-Day Avg</div><div class="mt-1 text-base font-bold text-tp-text tabular-nums">${{ detail()!.indicators.latest_sma50 | number:'1.2-2' }}</div></div>
+      </div>
+    </section>
+
+    <p class="text-[11px] leading-relaxed text-tp-text-faint">{{ detail()!.signal_breakdown.short_term_note }}</p>
+    <app-signal-breakdown [breakdown]="detail()!.signal_breakdown" />
+
+    <section class="tp-card rounded-2xl border p-5 space-y-4">
+      <h3 class="text-base font-semibold text-tp-text">Ask about {{ detail()!.ticker }}</h3>
+      <div class="flex flex-wrap gap-2">
+        @for (q of presetQuestions; track q) {
+          <button type="button" (click)="ask(q)" class="tp-focus-ring rounded-lg border border-tp-border-strong bg-tp-muted px-3 py-1.5 text-left text-xs font-medium text-tp-text-secondary hover:border-tp-border-active hover:text-tp-text cursor-pointer">{{ q }}</button>
+        }
+      </div>
+      <form (ngSubmit)="ask(customQuestion)" class="flex gap-2">
+        <input
+          type="text"
+          [(ngModel)]="customQuestion"
+          name="customQuestion"
+          placeholder="Ask your own question..."
+          class="tp-input min-w-0 flex-1 rounded-xl border px-3.5 py-2 text-sm"
+        />
+        <button type="submit" class="tp-focus-ring min-h-[44px] shrink-0 rounded-xl bg-tp-info-solid px-4 py-2 text-sm font-semibold text-white hover:brightness-110 cursor-pointer">Ask</button>
+      </form>
+      @if (asking()) {
+        <div class="text-sm text-tp-text-muted" role="status">Thinking from the computed indicators...</div>
+      } @else if (answer()) {
+        <div class="rounded-xl border border-tp-info-border bg-tp-info-bg px-4 py-3 text-sm leading-relaxed text-tp-text">{{ answer() }}</div>
+      }
+    </section>
+  }
+</div>

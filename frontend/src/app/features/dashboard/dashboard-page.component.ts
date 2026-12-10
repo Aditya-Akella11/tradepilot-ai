@@ -51,26 +51,26 @@ export class DashboardPageComponent implements OnInit {
     {
       type: 'BUY',
       desc: 'Steady uptrend',
-      color: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300',
-      ring: 'ring-2 ring-emerald-400/60',
+      color: 'border-tp-positive-border bg-tp-positive-bg text-tp-positive',
+      ring: 'ring-2 ring-tp-positive-solid',
     },
     {
       type: 'HOLD',
       desc: 'Calm & sideways',
-      color: 'border-blue-500/30 bg-blue-500/10 text-blue-300',
-      ring: 'ring-2 ring-blue-400/60',
+      color: 'border-tp-info-border bg-tp-info-bg text-tp-info',
+      ring: 'ring-2 ring-tp-info-solid',
     },
     {
       type: 'WATCH',
       desc: 'Wait for setup',
-      color: 'border-amber-500/30 bg-amber-500/10 text-amber-300',
-      ring: 'ring-2 ring-amber-400/60',
+      color: 'border-tp-warning-border bg-tp-warning-bg text-tp-warning',
+      ring: 'ring-2 ring-tp-warning-solid',
     },
     {
       type: 'SELL',
       desc: 'Caution / weak',
-      color: 'border-rose-500/30 bg-rose-500/10 text-rose-300',
-      ring: 'ring-2 ring-rose-400/60',
+      color: 'border-tp-negative-border bg-tp-negative-bg text-tp-negative',
+      ring: 'ring-2 ring-tp-negative-solid',
     },
   ];
 
@@ -187,18 +187,18 @@ export class DashboardPageComponent implements OnInit {
 
   yourCallClass(headline: string): string {
     if (headline === 'Sell') {
-      return 'border-rose-500/40 bg-rose-500/15 text-rose-300';
+      return 'border-tp-negative-border bg-tp-negative-bg text-tp-negative';
     }
     if (headline === 'Watch') {
-      return 'border-amber-500/40 bg-amber-500/15 text-amber-300';
+      return 'border-tp-warning-border bg-tp-warning-bg text-tp-warning';
     }
-    return 'border-blue-500/40 bg-blue-500/15 text-blue-300';
+    return 'border-tp-info-border bg-tp-info-bg text-tp-info';
   }
 
   pnlClass(pnlPercent: number): string {
-    if (pnlPercent > 0) return 'text-emerald-300';
-    if (pnlPercent < 0) return 'text-rose-300';
-    return 'text-slate-300';
+    if (pnlPercent > 0) return 'text-tp-positive';
+    if (pnlPercent < 0) return 'text-tp-negative';
+    return 'text-tp-text-secondary';
   }
 
   openAnalysis(ticker: string): void {

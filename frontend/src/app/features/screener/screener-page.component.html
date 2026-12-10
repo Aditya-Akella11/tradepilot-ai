@@ -1,27 +1,27 @@
 <div class="space-y-6">
   <header>
-    <h1 class="text-2xl font-bold tracking-tight text-white sm:text-3xl">Stock Screener</h1>
-    <p class="mt-1 text-sm text-slate-400">
+    <h1 class="text-2xl font-bold tracking-tight text-tp-text sm:text-3xl">Stock Screener</h1>
+    <p class="mt-1 text-sm text-tp-text-muted">
       Find stocks by the model's current signals, risk, and stored market data.
     </p>
   </header>
 
-  <section class="space-y-5 rounded-2xl border border-slate-800/90 bg-[#0d1526] p-4 sm:p-5" aria-label="Screener filters">
+  <section class="tp-card space-y-5 rounded-2xl border p-4 sm:p-5" aria-label="Screener filters">
     <div>
-      <label class="mb-2 block text-xs font-semibold uppercase tracking-wide text-slate-400">Model signal</label>
+      <label class="mb-2 block text-xs font-semibold uppercase tracking-wide text-tp-text-muted">Model signal</label>
       <div class="flex flex-wrap gap-2">
         @for (signal of signalOptions; track signal) {
           <button
             type="button"
             [attr.aria-pressed]="isSignalSelected(signal)"
             (click)="toggleSignal(signal)"
-            class="rounded-full border px-3 py-1.5 text-xs font-semibold transition"
+            class="tp-focus-ring min-h-[36px] rounded-full border px-3.5 py-1.5 text-xs font-semibold transition cursor-pointer"
             [ngClass]="{
-              'border-emerald-500/50 bg-emerald-500/15 text-emerald-300': signal === 'BUY' && isSignalSelected(signal),
-              'border-amber-500/50 bg-amber-500/15 text-amber-300': signal === 'WATCH' && isSignalSelected(signal),
-              'border-blue-500/50 bg-blue-500/15 text-blue-300': signal === 'HOLD' && isSignalSelected(signal),
-              'border-rose-500/50 bg-rose-500/15 text-rose-300': signal === 'SELL' && isSignalSelected(signal),
-              'border-slate-700 bg-[#091020] text-slate-400 hover:text-white': !isSignalSelected(signal)
+              'border-tp-positive-border bg-tp-positive-bg text-tp-positive': signal === 'BUY' && isSignalSelected(signal),
+              'border-tp-warning-border bg-tp-warning-bg text-tp-warning': signal === 'WATCH' && isSignalSelected(signal),
+              'border-tp-info-border bg-tp-info-bg text-tp-info': signal === 'HOLD' && isSignalSelected(signal),
+              'border-tp-negative-border bg-tp-negative-bg text-tp-negative': signal === 'SELL' && isSignalSelected(signal),
+              'border-tp-border-strong bg-tp-muted text-tp-text-muted hover:text-tp-text': !isSignalSelected(signal)
             }"
           >
             {{ signal }}
@@ -31,20 +31,20 @@
     </div>
 
     <div>
-      <label class="mb-2 block text-xs font-semibold uppercase tracking-wide text-slate-400">Risk level</label>
+      <label class="mb-2 block text-xs font-semibold uppercase tracking-wide text-tp-text-muted">Risk level</label>
       <div class="flex flex-wrap gap-2">
         @for (risk of riskOptions; track risk) {
           <button
             type="button"
             [attr.aria-pressed]="isRiskSelected(risk)"
             (click)="toggleRisk(risk)"
-            class="rounded-full border px-3 py-1.5 text-xs font-semibold transition"
+            class="tp-focus-ring min-h-[36px] rounded-full border px-3.5 py-1.5 text-xs font-semibold transition cursor-pointer"
             [ngClass]="{
-              'border-emerald-500/50 bg-emerald-500/15 text-emerald-300': risk === 'Low' && isRiskSelected(risk),
-              'border-blue-500/50 bg-blue-500/15 text-blue-300': risk === 'Moderate' && isRiskSelected(risk),
-              'border-amber-500/50 bg-amber-500/15 text-amber-300': risk === 'Elevated' && isRiskSelected(risk),
-              'border-rose-500/50 bg-rose-500/15 text-rose-300': risk === 'High' && isRiskSelected(risk),
-              'border-slate-700 bg-[#091020] text-slate-400 hover:text-white': !isRiskSelected(risk)
+              'border-tp-positive-border bg-tp-positive-bg text-tp-positive': risk === 'Low' && isRiskSelected(risk),
+              'border-tp-info-border bg-tp-info-bg text-tp-info': risk === 'Moderate' && isRiskSelected(risk),
+              'border-tp-warning-border bg-tp-warning-bg text-tp-warning': risk === 'Elevated' && isRiskSelected(risk),
+              'border-tp-negative-border bg-tp-negative-bg text-tp-negative': risk === 'High' && isRiskSelected(risk),
+              'border-tp-border-strong bg-tp-muted text-tp-text-muted hover:text-tp-text': !isRiskSelected(risk)
             }"
           >
             {{ risk }}
@@ -54,12 +54,12 @@
     </div>
 
     <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-5">
-      <label class="text-xs font-medium text-slate-400">
+      <label class="text-xs font-medium text-tp-text-muted">
         Sector
         <select
           (change)="onSectorChange($event)"
           [value]="filters().sector"
-          class="mt-1.5 block w-full rounded-lg border border-slate-700 bg-[#091020] px-3 py-2 text-sm text-slate-100 outline-none focus:border-blue-500"
+          class="tp-input mt-1.5 block w-full rounded-lg border px-3 py-2 text-sm"
         >
           <option value="">All sectors</option>
           @for (sector of result()?.sectors ?? []; track sector) {
@@ -68,12 +68,12 @@
         </select>
       </label>
 
-      <label class="text-xs font-medium text-slate-400">
+      <label class="text-xs font-medium text-tp-text-muted">
         Market capitalisation
         <select
           (change)="onMarketCapChange($event)"
           [value]="filters().marketCapBucket"
-          class="mt-1.5 block w-full rounded-lg border border-slate-700 bg-[#091020] px-3 py-2 text-sm text-slate-100 outline-none focus:border-blue-500"
+          class="tp-input mt-1.5 block w-full rounded-lg border px-3 py-2 text-sm"
         >
           <option value="all">All sizes</option>
           <option value="100+">$100B+</option>
@@ -84,7 +84,7 @@
       </label>
 
       <fieldset>
-        <legend class="text-xs font-medium text-slate-400">RSI range (0-100)</legend>
+        <legend class="text-xs font-medium text-tp-text-muted">RSI range (0-100)</legend>
         <div class="mt-1.5 flex gap-2">
           <input
             type="number"
@@ -94,7 +94,7 @@
             placeholder="Min"
             [value]="filters().rsiMin ?? ''"
             (input)="onRsiChange($event, 'rsiMin')"
-            class="w-full min-w-0 rounded-lg border border-slate-700 bg-[#091020] px-3 py-2 text-sm text-slate-100 outline-none focus:border-blue-500"
+            class="tp-input w-full min-w-0 rounded-lg border px-3 py-2 text-sm"
           />
           <input
             type="number"
@@ -104,17 +104,17 @@
             placeholder="Max"
             [value]="filters().rsiMax ?? ''"
             (input)="onRsiChange($event, 'rsiMax')"
-            class="w-full min-w-0 rounded-lg border border-slate-700 bg-[#091020] px-3 py-2 text-sm text-slate-100 outline-none focus:border-blue-500"
+            class="tp-input w-full min-w-0 rounded-lg border px-3 py-2 text-sm"
           />
         </div>
       </fieldset>
 
-      <label class="text-xs font-medium text-slate-400">
+      <label class="text-xs font-medium text-tp-text-muted">
         Long-term trend
         <select
           (change)="onTrendPositionChange($event)"
           [value]="filters().trendPosition"
-          class="mt-1.5 block w-full rounded-lg border border-slate-700 bg-[#091020] px-3 py-2 text-sm text-slate-100 outline-none focus:border-blue-500"
+          class="tp-input mt-1.5 block w-full rounded-lg border px-3 py-2 text-sm"
         >
           <option value="">All positions</option>
           <option value="above_sma200">Above 200-day</option>
@@ -122,142 +122,142 @@
         </select>
       </label>
 
-      <label class="text-xs font-medium text-slate-400">
+      <label class="text-xs font-medium text-tp-text-muted">
         Search ticker or company
         <input
           type="search"
           placeholder="e.g. AAPL or Apple"
           [value]="filters().search"
           (input)="onSearchChange($event)"
-          class="mt-1.5 block w-full rounded-lg border border-slate-700 bg-[#091020] px-3 py-2 text-sm text-slate-100 outline-none placeholder:text-slate-600 focus:border-blue-500"
+          class="tp-input mt-1.5 block w-full rounded-lg border px-3 py-2 text-sm"
         />
       </label>
     </div>
 
-    <div class="flex flex-wrap items-center gap-2 border-t border-slate-800 pt-4">
-      <span class="mr-1 text-xs font-medium text-slate-400">Quick filters:</span>
-      <button type="button" (click)="applyPreset('strong-buys')" class="rounded-lg border border-slate-700 bg-[#091020] px-3 py-1.5 text-xs font-semibold text-slate-200 hover:border-emerald-500/50 hover:text-emerald-300">Strong buys</button>
-      <button type="button" (click)="applyPreset('oversold-watch')" class="rounded-lg border border-slate-700 bg-[#091020] px-3 py-1.5 text-xs font-semibold text-slate-200 hover:border-amber-500/50 hover:text-amber-300">Oversold watch</button>
-      <button type="button" (click)="applyPreset('above-trend')" class="rounded-lg border border-slate-700 bg-[#091020] px-3 py-1.5 text-xs font-semibold text-slate-200 hover:border-blue-500/50 hover:text-blue-300">Buys above the trend</button>
+    <div class="flex flex-wrap items-center gap-2 border-t border-tp-border-subtle pt-4">
+      <span class="mr-1 text-xs font-medium text-tp-text-muted">Quick filters:</span>
+      <button type="button" (click)="applyPreset('strong-buys')" class="tp-focus-ring rounded-lg border border-tp-border-strong bg-tp-muted px-3 py-1.5 text-xs font-semibold text-tp-text-secondary hover:border-tp-positive-border hover:text-tp-positive cursor-pointer">Strong buys</button>
+      <button type="button" (click)="applyPreset('oversold-watch')" class="tp-focus-ring rounded-lg border border-tp-border-strong bg-tp-muted px-3 py-1.5 text-xs font-semibold text-tp-text-secondary hover:border-tp-warning-border hover:text-tp-warning cursor-pointer">Oversold watch</button>
+      <button type="button" (click)="applyPreset('above-trend')" class="tp-focus-ring rounded-lg border border-tp-border-strong bg-tp-muted px-3 py-1.5 text-xs font-semibold text-tp-text-secondary hover:border-tp-info-border hover:text-tp-info cursor-pointer">Buys above the trend</button>
     </div>
   </section>
 
   @if (loading()) {
-    <div class="flex min-h-56 flex-col items-center justify-center gap-3 rounded-2xl border border-slate-800 bg-[#0d1526]" role="status" aria-live="polite">
-      <span class="h-9 w-9 animate-spin rounded-full border-4 border-slate-700 border-t-blue-400" aria-hidden="true"></span>
-      <span class="text-sm text-slate-300">Finding matching stocks...</span>
+    <div class="tp-card flex min-h-56 flex-col items-center justify-center gap-3 rounded-2xl border" role="status" aria-live="polite">
+      <span class="tp-spinner h-9 w-9 animate-spin rounded-full border-4" aria-hidden="true"></span>
+      <span class="text-sm text-tp-text-secondary">Finding matching stocks...</span>
     </div>
   } @else if (errorMessage()) {
-    <div class="rounded-2xl border border-rose-500/35 bg-rose-500/10 p-6 text-center text-sm text-rose-200" role="alert">
+    <div class="rounded-2xl border border-tp-negative-border bg-tp-negative-bg p-6 text-center text-sm text-tp-negative" role="alert">
       {{ errorMessage() }}
     </div>
   } @else {
     @if (result(); as response) {
       @if (response.total === 0) {
-      <div class="rounded-2xl border border-slate-800 bg-[#0d1526] p-10 text-center">
-        <h2 class="text-base font-semibold text-white">No stocks match these filters</h2>
-        <p class="mt-1 text-sm text-slate-400">Try removing a filter or choosing a different range.</p>
-      </div>
+        <div class="tp-card rounded-2xl border p-10 text-center">
+          <h2 class="text-base font-semibold text-tp-text">No stocks match these filters</h2>
+          <p class="mt-1 text-sm text-tp-text-muted">Try removing a filter or choosing a different range.</p>
+        </div>
       } @else {
-      <section class="overflow-hidden rounded-2xl border border-slate-800/90 bg-[#0d1526]" aria-label="Screener results">
-        <div class="flex flex-col gap-1 border-b border-slate-800 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5">
-          <p class="text-sm font-semibold text-white">Matching stocks</p>
-          <p class="text-xs text-slate-400">
-            Showing {{ response.items.length }} of {{ response.total }} stocks
-            @if (latestBarDate()) {
-              · data as of {{ latestBarDate() }}
-            }
-          </p>
-        </div>
-
-        <div class="overflow-x-auto">
-          <table class="w-full min-w-[1100px] border-collapse text-left text-xs">
-            <thead class="bg-[#091020] text-[10px] uppercase tracking-wide text-slate-500">
-              <tr>
-                <th class="px-4 py-3 font-semibold">Stock</th>
-                <th class="px-3 py-3 font-semibold">Price</th>
-                <th class="px-3 py-3 font-semibold"><button type="button" (click)="sortBy('change_percent')" class="hover:text-white">Change {{ sortIndicator('change_percent') }}</button></th>
-                <th class="px-3 py-3 font-semibold">Signal</th>
-                <th class="px-3 py-3 font-semibold"><button type="button" (click)="sortBy('score')" class="hover:text-white">Score {{ sortIndicator('score') }}</button></th>
-                <th class="px-3 py-3 font-semibold">Confidence</th>
-                <th class="px-3 py-3 font-semibold">Risk</th>
-                <th class="px-3 py-3 font-semibold"><button type="button" (click)="sortBy('rsi')" class="hover:text-white">RSI {{ sortIndicator('rsi') }}</button></th>
-                <th class="px-3 py-3 font-semibold"><button type="button" (click)="sortBy('price_vs_sma200_percent')" class="hover:text-white">vs 200-day {{ sortIndicator('price_vs_sma200_percent') }}</button></th>
-                <th class="px-3 py-3 font-semibold"><button type="button" (click)="sortBy('market_cap')" class="hover:text-white">Market cap {{ sortIndicator('market_cap') }}</button></th>
-                <th class="px-4 py-3 font-semibold">Sector</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-slate-800/70">
-              @for (stock of response.items; track stock.ticker) {
-                <tr
-                  tabindex="0"
-                  role="link"
-                  [attr.aria-label]="'Open analysis for ' + stock.name"
-                  (click)="openStock(stock)"
-                  (keydown.enter)="openStock(stock)"
-                  class="cursor-pointer text-slate-300 transition hover:bg-blue-500/5 focus:bg-blue-500/10 focus:outline-none"
-                >
-                  <td class="px-4 py-3">
-                    <span class="block font-mono font-bold text-white">{{ stock.ticker }}</span>
-                    <span class="mt-0.5 block max-w-48 truncate text-[10px] text-slate-500">{{ stock.name }}</span>
-                  </td>
-                  <td class="px-3 py-3 font-mono tabular-nums text-slate-200">${{ stock.price | number:'1.2-2' }}</td>
-                  <td class="px-3 py-3 font-mono tabular-nums" [ngClass]="stock.change_percent >= 0 ? 'text-emerald-400' : 'text-rose-400'">
-                    {{ stock.change_percent >= 0 ? '▲ +' : '▼ ' }}{{ stock.change_percent | number:'1.2-2' }}%
-                  </td>
-                  <td class="px-3 py-3">
-                    <span class="inline-flex rounded-full border px-2 py-1 text-[10px] font-bold"
-                      [ngClass]="{
-                        'border-emerald-500/35 bg-emerald-500/10 text-emerald-300': stock.signal === 'BUY',
-                        'border-amber-500/35 bg-amber-500/10 text-amber-300': stock.signal === 'WATCH',
-                        'border-blue-500/35 bg-blue-500/10 text-blue-300': stock.signal === 'HOLD',
-                        'border-rose-500/35 bg-rose-500/10 text-rose-300': stock.signal === 'SELL'
-                      }"
-                    >{{ stock.signal }}</span>
-                  </td>
-                  <td class="px-3 py-3 font-mono font-bold tabular-nums" [ngClass]="stock.score > 0 ? 'text-emerald-300' : stock.score < 0 ? 'text-rose-300' : 'text-slate-300'">
-                    {{ stock.score > 0 ? '+' : '' }}{{ stock.score }}
-                  </td>
-                  <td class="px-3 py-3 tabular-nums text-slate-300">{{ stock.confidence_score }}%</td>
-                  <td class="px-3 py-3">
-                    <span class="rounded-full border px-2 py-1 text-[10px] font-medium"
-                      [ngClass]="{
-                        'border-emerald-500/30 bg-emerald-500/10 text-emerald-300': stock.risk_level === 'Low',
-                        'border-blue-500/30 bg-blue-500/10 text-blue-300': stock.risk_level === 'Moderate',
-                        'border-amber-500/30 bg-amber-500/10 text-amber-300': stock.risk_level === 'Elevated',
-                        'border-rose-500/30 bg-rose-500/10 text-rose-300': stock.risk_level === 'High'
-                      }"
-                    >{{ stock.risk_level }}</span>
-                  </td>
-                  <td class="px-3 py-3 font-mono tabular-nums text-slate-300">{{ stock.rsi | number:'1.0-1' }}</td>
-                  <td class="px-3 py-3 font-mono tabular-nums text-slate-300">
-                    @if (stock.price_vs_sma200_percent === null) {
-                      <span class="text-slate-500">—</span>
-                    } @else {
-                      {{ stock.price_vs_sma200_percent >= 0 ? '+' : '' }}{{ stock.price_vs_sma200_percent | number:'1.1-1' }}%
-                    }
-                  </td>
-                  <td class="px-3 py-3 text-slate-300">{{ stock.market_cap }}</td>
-                  <td class="px-4 py-3 text-slate-400">{{ stock.sector }}</td>
-                </tr>
+        <section class="tp-card overflow-hidden rounded-2xl border" aria-label="Screener results">
+          <div class="flex flex-col gap-1 border-b border-tp-border-subtle px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+            <p class="text-sm font-semibold text-tp-text">Matching stocks</p>
+            <p class="text-xs text-tp-text-muted">
+              Showing {{ response.items.length }} of {{ response.total }} stocks
+              @if (latestBarDate()) {
+                · data as of {{ latestBarDate() }}
               }
-            </tbody>
-          </table>
-        </div>
-
-        <div class="flex items-center justify-between border-t border-slate-800 px-4 py-3 sm:px-5">
-          <span class="text-xs text-slate-500">Page {{ filters().page }} of {{ pageCount() }}</span>
-          <div class="flex gap-2">
-            <button type="button" (click)="goToPage(filters().page - 1)" [disabled]="filters().page <= 1" class="rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-300 hover:border-blue-500/50 disabled:cursor-not-allowed disabled:opacity-40">Previous</button>
-            <button type="button" (click)="goToPage(filters().page + 1)" [disabled]="filters().page * response.page_size >= response.total" class="rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-300 hover:border-blue-500/50 disabled:cursor-not-allowed disabled:opacity-40">Next</button>
+            </p>
           </div>
-        </div>
-      </section>
+
+          <div class="overflow-x-auto">
+            <table class="w-full min-w-[1100px] border-collapse text-left text-xs">
+              <thead class="bg-tp-muted text-[10px] uppercase tracking-wide text-tp-text-muted">
+                <tr>
+                  <th class="px-4 py-3 font-semibold">Stock</th>
+                  <th class="px-3 py-3 font-semibold">Price</th>
+                  <th class="px-3 py-3 font-semibold"><button type="button" (click)="sortBy('change_percent')" class="tp-focus-ring hover:text-tp-text cursor-pointer">Change {{ sortIndicator('change_percent') }}</button></th>
+                  <th class="px-3 py-3 font-semibold">Signal</th>
+                  <th class="px-3 py-3 font-semibold"><button type="button" (click)="sortBy('score')" class="tp-focus-ring hover:text-tp-text cursor-pointer">Score {{ sortIndicator('score') }}</button></th>
+                  <th class="px-3 py-3 font-semibold">Confidence</th>
+                  <th class="px-3 py-3 font-semibold">Risk</th>
+                  <th class="px-3 py-3 font-semibold"><button type="button" (click)="sortBy('rsi')" class="tp-focus-ring hover:text-tp-text cursor-pointer">RSI {{ sortIndicator('rsi') }}</button></th>
+                  <th class="px-3 py-3 font-semibold"><button type="button" (click)="sortBy('price_vs_sma200_percent')" class="tp-focus-ring hover:text-tp-text cursor-pointer">vs 200-day {{ sortIndicator('price_vs_sma200_percent') }}</button></th>
+                  <th class="px-3 py-3 font-semibold"><button type="button" (click)="sortBy('market_cap')" class="tp-focus-ring hover:text-tp-text cursor-pointer">Market cap {{ sortIndicator('market_cap') }}</button></th>
+                  <th class="px-4 py-3 font-semibold">Sector</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-tp-border-subtle">
+                @for (stock of response.items; track stock.ticker) {
+                  <tr
+                    tabindex="0"
+                    role="link"
+                    [attr.aria-label]="'Open analysis for ' + stock.name"
+                    (click)="openStock(stock)"
+                    (keydown.enter)="openStock(stock)"
+                    class="cursor-pointer text-tp-text-secondary transition hover:bg-tp-hover focus:bg-tp-active focus:outline-none"
+                  >
+                    <td class="px-4 py-3">
+                      <span class="block font-mono font-bold text-tp-text">{{ stock.ticker }}</span>
+                      <span class="mt-0.5 block max-w-48 truncate text-[10px] text-tp-text-muted">{{ stock.name }}</span>
+                    </td>
+                    <td class="px-3 py-3 font-mono tabular-nums text-tp-text">${{ stock.price | number:'1.2-2' }}</td>
+                    <td class="px-3 py-3 font-mono tabular-nums" [ngClass]="stock.change_percent >= 0 ? 'text-tp-positive' : 'text-tp-negative'">
+                      {{ stock.change_percent >= 0 ? '▲ +' : '▼ ' }}{{ stock.change_percent | number:'1.2-2' }}%
+                    </td>
+                    <td class="px-3 py-3">
+                      <span class="inline-flex rounded-full border px-2 py-1 text-[10px] font-bold"
+                        [ngClass]="{
+                          'border-tp-positive-border bg-tp-positive-bg text-tp-positive': stock.signal === 'BUY',
+                          'border-tp-warning-border bg-tp-warning-bg text-tp-warning': stock.signal === 'WATCH',
+                          'border-tp-info-border bg-tp-info-bg text-tp-info': stock.signal === 'HOLD',
+                          'border-tp-negative-border bg-tp-negative-bg text-tp-negative': stock.signal === 'SELL'
+                        }"
+                      >{{ stock.signal }}</span>
+                    </td>
+                    <td class="px-3 py-3 font-mono font-bold tabular-nums" [ngClass]="stock.score > 0 ? 'text-tp-positive' : stock.score < 0 ? 'text-tp-negative' : 'text-tp-text-secondary'">
+                      {{ stock.score > 0 ? '+' : '' }}{{ stock.score }}
+                    </td>
+                    <td class="px-3 py-3 tabular-nums text-tp-text-secondary">{{ stock.confidence_score }}%</td>
+                    <td class="px-3 py-3">
+                      <span class="rounded-full border px-2 py-1 text-[10px] font-medium"
+                        [ngClass]="{
+                          'border-tp-positive-border bg-tp-positive-bg text-tp-positive': stock.risk_level === 'Low',
+                          'border-tp-info-border bg-tp-info-bg text-tp-info': stock.risk_level === 'Moderate',
+                          'border-tp-warning-border bg-tp-warning-bg text-tp-warning': stock.risk_level === 'Elevated',
+                          'border-tp-negative-border bg-tp-negative-bg text-tp-negative': stock.risk_level === 'High'
+                        }"
+                      >{{ stock.risk_level }}</span>
+                    </td>
+                    <td class="px-3 py-3 font-mono tabular-nums text-tp-text-secondary">{{ stock.rsi | number:'1.0-1' }}</td>
+                    <td class="px-3 py-3 font-mono tabular-nums text-tp-text-secondary">
+                      @if (stock.price_vs_sma200_percent === null) {
+                        <span class="text-tp-text-faint">—</span>
+                      } @else {
+                        {{ stock.price_vs_sma200_percent >= 0 ? '+' : '' }}{{ stock.price_vs_sma200_percent | number:'1.1-1' }}%
+                      }
+                    </td>
+                    <td class="px-3 py-3 text-tp-text-secondary">{{ stock.market_cap }}</td>
+                    <td class="px-4 py-3 text-tp-text-muted">{{ stock.sector }}</td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </div>
+
+          <div class="flex items-center justify-between border-t border-tp-border-subtle px-4 py-3 sm:px-5">
+            <span class="text-xs text-tp-text-muted">Page {{ filters().page }} of {{ pageCount() }}</span>
+            <div class="flex gap-2">
+              <button type="button" (click)="goToPage(filters().page - 1)" [disabled]="filters().page <= 1" class="tp-focus-ring min-h-[40px] rounded-lg border border-tp-border-strong bg-tp-muted px-3 py-1.5 text-xs font-medium text-tp-text-secondary hover:border-tp-border-active disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer">Previous</button>
+              <button type="button" (click)="goToPage(filters().page + 1)" [disabled]="filters().page * response.page_size >= response.total" class="tp-focus-ring min-h-[40px] rounded-lg border border-tp-border-strong bg-tp-muted px-3 py-1.5 text-xs font-medium text-tp-text-secondary hover:border-tp-border-active disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer">Next</button>
+            </div>
+          </div>
+        </section>
       }
     }
   }
 
-  <p class="border-t border-slate-800/80 pt-4 text-center text-[11px] leading-relaxed text-slate-500">
+  <p class="border-t border-tp-border-subtle pt-4 text-center text-[11px] leading-relaxed text-tp-text-faint">
     TradePilot AI is an educational tool, not financial advice or a personal recommendation. Ratings summarize historical indicators; investing involves risk, including loss of principal. Decisions and outcomes are your responsibility.
   </p>
 </div>
