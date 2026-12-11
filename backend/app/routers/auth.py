@@ -146,12 +146,6 @@ def _lock_signup_domain(db: Session, domain: str) -> None:
     ).all()
 
 
-@router.get("/domains", response_model=list[DomainAvailabilityOut])
-def list_signup_domains(db: Session = Depends(get_db)):
-    """Public endpoint returning the env-allowlisted domains and remaining spots."""
-    return _domain_availability(db)
-
-
 @router.post("/signup", response_model=UserOut, status_code=status.HTTP_201_CREATED)
 def signup(
     payload: AuthCredentials,

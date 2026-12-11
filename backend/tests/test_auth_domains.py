@@ -4,6 +4,8 @@ from app.models import User
 from app.security import hash_password
 
 ENV_ONLY_MESSAGE = "ALLOWED_DOMAINS"
+SENSITIVE_FIELDS = ("max_accounts", "used_accounts", "remaining_spots")
+CONFIGURED_TEST_DOMAINS = ("alpha.example", "beta.example", "admin.example")
 
 
 def _table_names(db) -> set[str]:
@@ -15,26 +17,54 @@ def _table_names(db) -> set[str]:
     }
 
 
-def test_disallowed_domain_rejected(client):
+def _assert_no_domain_leak(text_body: str, extra_domains: tuple[str, ...] = ()) -> None:
+    for domain in (*CONFIGURED_TEST_DOMAINS, *extra_domains):
+        assert domain not in text_body
+    for field in SENSITIVE_FIELDS:
+        assert field not in text_body
+
+
+def test_disallowed_domain_rejected_without_leaking_allowlist(client):
     res = client.post(
         "/api/auth/signup",
         json={"email": "hacker@unknown.example", "password": "Password123!"},
     )
     assert res.status_code == 403
     assert res.json()["detail"] == "This email domain is not allowed."
+    _assert_no_domain_leak(res.text)
 
 
-def test_domain_spot_limit_and_remaining_spots(client_factory):
+def test_public_auth_domains_endpoint_removed_for_anonymous_and_regular_users(
+    client_factory,
+):
+    anon = client_factory()
+    anon_res = anon.get("/api/auth/domains")
+    assert anon_res.status_code == 404
+    _assert_no_domain_leak(anon_res.text)
+
+    user_client = client_factory()
+    signup_res = user_client.post(
+        "/api/auth/signup",
+        json={"email": "member@beta.example", "password": "Password123!"},
+    )
+    assert signup_res.status_code == 201
+
+    user_res = user_client.get("/api/auth/domains")
+    assert user_res.status_code == 404
+    _assert_no_domain_leak(user_res.text)
+
+
+def test_openapi_schema_does_not_expose_auth_domains(client):
+    schema = client.get("/openapi.json")
+    assert schema.status_code == 200
+    paths = schema.json()["paths"]
+    assert "/api/auth/domains" not in paths
+    assert "/api/admin/domains" in paths
+
+
+def test_domain_spot_limit_and_remaining_spots(client_factory, db_session_factory):
     # alpha.example is configured via ALLOWED_DOMAINS in the test fixtures
     # with max 2 accounts and no users at all. No domain rows exist in the DB.
-    anon = client_factory()
-    domains = anon.get("/api/auth/domains").json()
-    lakes = next(d for d in domains if d["domain"] == "alpha.example")
-    assert lakes["max_accounts"] == 2
-    assert lakes["used_accounts"] == 0
-    assert lakes["remaining_spots"] == 2
-    assert len(domains) == 3  # exactly the test domains from ALLOWED_DOMAINS
-
     for idx in (1, 2):
         c = client_factory()
         r = c.post(
@@ -46,7 +76,7 @@ def test_domain_spot_limit_and_remaining_spots(client_factory):
         assert "httponly" in set_cookie.lower()
         assert "tradepilot_access_token=" in set_cookie
 
-    # 3rd account on alpha.test must be rejected as full
+    # 3rd account on alpha.example must be rejected as full without leaking counts
     c3 = client_factory()
     res_full = c3.post(
         "/api/auth/signup",
@@ -54,6 +84,23 @@ def test_domain_spot_limit_and_remaining_spots(client_factory):
     )
     assert res_full.status_code == 409
     assert res_full.json()["detail"] == "This domain is full."
+    _assert_no_domain_leak(res_full.text)
+
+    # Admin can still inspect live domain usage via /api/admin/domains
+    _create_admin(db_session_factory)
+    admin_client = client_factory()
+    login_res = admin_client.post(
+        "/api/auth/login",
+        json={"email": "boss@admin.example", "password": "AdminPass123!"},
+    )
+    assert login_res.status_code == 200
+
+    domains = admin_client.get("/api/admin/domains").json()
+    alpha = next(d for d in domains if d["domain"] == "alpha.example")
+    assert alpha["max_accounts"] == 2
+    assert alpha["used_accounts"] == 2
+    assert alpha["remaining_spots"] == 0
+    assert len(domains) == 3  # exactly the test domains from ALLOWED_DOMAINS
 
 
 def test_argon2_hashing_and_cookie_auth(client, db_session_factory):
@@ -137,13 +184,18 @@ def test_signup_closed_when_allowed_domains_not_configured(client, monkeypatch):
     assert res.status_code == 403
     assert "Signup is closed" in res.json()["detail"]
     assert ENV_ONLY_MESSAGE in res.json()["detail"]
+    _assert_no_domain_leak(res.text)
 
-    # The public availability list is empty too - nothing is offered.
-    assert client.get("/api/auth/domains").json() == []
+    # The removed public endpoint still returns 404.
+    domains_res = client.get("/api/auth/domains")
+    assert domains_res.status_code == 404
+    _assert_no_domain_leak(domains_res.text)
 
 
-def test_domain_cap_of_one_enforced_by_user_count(client_factory, monkeypatch):
-    monkeypatch.setattr(get_settings(), "allowed_domains", "solo.example:1")
+def test_domain_cap_of_one_enforced_by_user_count(
+    client_factory, db_session_factory, monkeypatch
+):
+    monkeypatch.setattr(get_settings(), "allowed_domains", "solo.example:1,admin.example:5")
 
     first = client_factory()
     r1 = first.post(
@@ -159,21 +211,48 @@ def test_domain_cap_of_one_enforced_by_user_count(client_factory, monkeypatch):
     )
     assert r2.status_code == 409
     assert r2.json()["detail"] == "This domain is full."
+    _assert_no_domain_leak(r2.text, extra_domains=("solo.example",))
 
-    domains = second.get("/api/auth/domains").json()
-    assert len(domains) == 1
-    assert domains[0]["domain"] == "solo.example"
-    assert domains[0]["max_accounts"] == 1
-    assert domains[0]["used_accounts"] == 1
-    assert domains[0]["remaining_spots"] == 0
+    public_res = second.get("/api/auth/domains")
+    assert public_res.status_code == 404
+    _assert_no_domain_leak(public_res.text, extra_domains=("solo.example",))
+
+    _create_admin(db_session_factory)
+    admin_client = client_factory()
+    assert (
+        admin_client.post(
+            "/api/auth/login",
+            json={"email": "boss@admin.example", "password": "AdminPass123!"},
+        ).status_code
+        == 200
+    )
+
+    domains = admin_client.get("/api/admin/domains").json()
+    solo = next(d for d in domains if d["domain"] == "solo.example")
+    assert solo["max_accounts"] == 1
+    assert solo["used_accounts"] == 1
+    assert solo["remaining_spots"] == 0
 
 
-def test_admin_domains_are_read_only_env_config(client_factory, db_session_factory):
+def test_admin_domains_access_control_and_read_only_env_config(
+    client_factory, db_session_factory
+):
+    # Anonymous user cannot access GET /api/admin/domains
+    anon_client = client_factory()
+    anon_admin_res = anon_client.get("/api/admin/domains")
+    assert anon_admin_res.status_code == 401
+    _assert_no_domain_leak(anon_admin_res.text)
+
+    # Regular logged-in non-admin user cannot access GET or POST /api/admin/domains
     user_client = client_factory()
     user_client.post(
         "/api/auth/signup",
         json={"email": "regular@beta.example", "password": "Password123!"},
     )
+    user_admin_get = user_client.get("/api/admin/domains")
+    assert user_admin_get.status_code == 403
+    _assert_no_domain_leak(user_admin_get.text)
+
     denied = user_client.post(
         "/api/admin/domains",
         json={"domain": "newdomain.example", "max_accounts": 3, "is_active": True},
