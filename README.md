@@ -10,6 +10,8 @@ a brokerage and does not place trades.
   transparent ratings.
 - A stock screener for filtering the full seeded universe by model signal,
   risk, sector, market capitalisation, RSI, and long-term trend.
+- A Fundamentals view that keeps Business Quality and peer-relative
+  Valuation separate from the existing technical BUY/WATCH/HOLD/SELL rating.
 - On-demand loading for individual ticker details.
 - Personal watchlists with buy-price-aware "Your call" context, and
   portfolios.
@@ -52,3 +54,44 @@ outcomes.
 
 The application uses Angular, Python FastAPI, and PostgreSQL. Market data
 is supplied by external financial-data providers.
+
+## Fundamentals
+
+The Fundamentals screen separates three views:
+
+- **Technical View**: the existing 7-factor technical rating.
+- **Business Quality**: a 0-100 stored-data score that combines growth,
+  profitability, cash generation, and financial health.
+- **Valuation**: a 0-100 peer-relative score that indicates a cheaper or
+  more expensive valuation versus comparable stored stocks.
+
+Business Quality weights growth 25%, profitability 35%, cash generation
+20%, and financial health 20%. Missing values are excluded and weights are
+renormalized. The score is marked Insufficient data when fewer than four
+quality metrics or fewer than three quality categories are available.
+
+Valuation compares P/E, EV/EBITDA, price-to-sales, price-to-book, PEG, and
+FCF yield. Negative multiples are not treated as cheap, PEG requires positive
+P/E and EPS growth, and the view is marked Insufficient data with fewer than
+two scorable metrics.
+
+For each metric, the primary peer group is the same stored industry. Industry
+peers are used only when at least 10 non-null values exist; otherwise peers
+fall back to all stored stocks. Percentiles range from 0-100, lower debt and
+valuation multiples receive inverted scores, and null values are excluded.
+These are relative comparisons, not intrinsic-value estimates or DCF results.
+
+Fundamentals are refreshed weekly and skipped when a stored row is less than
+seven days old. A manual backfill from the backend directory is:
+
+```bash
+python -m scripts.refresh_fundamentals
+```
+
+Use `--force`, `--limit N`, or `--ticker SYMBOL` for targeted refreshes.
+Missing provider values remain null and display as "—"; real null or negative
+values are not converted to zero. The list and detail endpoints read stored
+data only and do not call a live source or load full price history.
+
+Fundamentals are for education only, not financial advice or a personal
+recommendation.

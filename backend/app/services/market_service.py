@@ -17,7 +17,7 @@ from app.adapters.market_data import (
 )
 from app.adapters.market_data import DailyBarData
 from app.config import get_settings
-from app.models import ApiFetchLog, PriceBarDaily, SignalSnapshot, StockProfile
+from app.models import ApiFetchLog, PriceBarDaily, SignalSnapshot, StockFundamentals, StockProfile
 from app.schemas import (
     FlippedFactorOut,
     ScoreTrendPointOut,
@@ -34,8 +34,10 @@ from app.schemas import (
     SignalBreakdownOut,
     StockDetailOut,
     StockSummaryOut,
+    FundamentalsSummaryOut,
 )
 from app.services.cache import quote_cache
+from app.services.fundamentals_service import compute_fundamentals
 from app.services.indicators import (
     compute_indicators_from_bars,
     derive_ai_summary,
@@ -309,6 +311,23 @@ def ensure_ticker_bars_up_to_today(
     return bars, "from_database"
 
 
+def upsert_stock_fundamentals(db: Session, ticker: str, data) -> StockFundamentals:
+    existing = db.scalar(select(StockFundamentals).where(StockFundamentals.ticker == ticker))
+    if existing is None:
+        existing = StockFundamentals(ticker=ticker, source="primary")
+        db.add(existing)
+    for column in StockFundamentals.__table__.columns:
+        name = column.name
+        if name in {"id", "ticker", "source", "fetched_at"}:
+            continue
+        setattr(existing, name, getattr(data, name, None))
+    existing.source = "primary"
+    existing.fetched_at = datetime.now(ZoneInfo("UTC"))
+    db.commit()
+    db.refresh(existing)
+    return existing
+
+
 def ensure_stock_profile(db: Session, ticker: str) -> StockProfile:
     """On-demand ticker onboarding.
 
@@ -328,8 +347,13 @@ def ensure_stock_profile(db: Session, ticker: str) -> StockProfile:
 
     adapter = get_market_data_adapter()
     profile_data = None
+    fundamentals_data = None
     try:
-        profile_data = adapter.fetch_company_profile(norm)
+        combined = getattr(adapter, "fetch_company_profile_and_fundamentals", None)
+        if combined is not None:
+            profile_data, fundamentals_data = combined(norm)
+        else:
+            profile_data = adapter.fetch_company_profile(norm)
     except MarketDataRequestError:
         profile_data = None
 
@@ -362,6 +386,8 @@ def ensure_stock_profile(db: Session, ticker: str) -> StockProfile:
     db.add(profile)
     db.commit()
     db.refresh(profile)
+    if fundamentals_data is not None:
+        upsert_stock_fundamentals(db, norm, fundamentals_data)
     return profile
 
 
@@ -603,6 +629,10 @@ def get_stock_detail(db: Session, ticker: str) -> StockDetailOut | None:
     if bars:
         breakdown = _enrich_breakdown_with_snapshot(db, norm, breakdown, bars[-1].date)
 
+    fundamentals = compute_fundamentals(db, norm)
+    fundamentals.pop("row", None)
+    fundamentals_summary = FundamentalsSummaryOut(**fundamentals)
+
     return StockDetailOut(
         **summary.model_dump(),
         ai_summary=derive_ai_summary(
@@ -621,6 +651,7 @@ def get_stock_detail(db: Session, ticker: str) -> StockDetailOut | None:
         ],
         indicators=indicators,
         signal_breakdown=breakdown,
+        fundamentals_summary=fundamentals_summary,
     )
 
 

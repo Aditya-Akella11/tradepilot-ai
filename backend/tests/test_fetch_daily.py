@@ -170,3 +170,29 @@ def test_outcome_counts_and_complete_coverage(nightly_db, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "Outcome counts: 1 updated, 1 already_current, 0 no_bars_returned, 0 still_stale_after_fetch, 0 failed" in out
     assert "Coverage complete: 2/2 tickers current through 2026-12-14" in out
+
+
+def test_latest_dates_are_loaded_with_grouped_query_only(nightly_db, monkeypatch):
+    with nightly_db() as db:
+        add_profile(db, "AAPL")
+        add_bar(db, "AAPL", date(2026, 12, 11))
+        add_profile(db, "MSFT")
+        add_bar(db, "MSFT", date(2026, 12, 14))
+
+    calls = []
+    original = fetch_daily.latest_stored_dates
+
+    def counted_latest(db):
+        calls.append("grouped")
+        return original(db)
+
+    monkeypatch.setattr(fetch_daily, "latest_stored_dates", counted_latest)
+
+    def update_aapl(db, ticker):
+        add_bar(db, ticker, date(2026, 12, 14))
+        return [], "fetched_live_and_saved"
+
+    monkeypatch.setattr(fetch_daily, "ensure_ticker_bars_up_to_today", update_aapl)
+
+    assert fetch_daily.main() == 0
+    assert len(calls) == 2

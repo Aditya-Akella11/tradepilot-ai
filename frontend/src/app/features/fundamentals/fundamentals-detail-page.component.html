@@ -1,0 +1,52 @@
+<section class="detail-page" *ngIf="detail() as data">
+  <a class="back" [routerLink]="['/fundamentals']">← Back to Fundamentals</a>
+  <header class="header">
+    <div>
+      <p class="eyebrow">{{ data.summary.industry }} · {{ data.summary.market_cap }}</p>
+      <h1>{{ data.summary.ticker }} <span>{{ data.summary.company }}</span></h1>
+      <p>Latest close {{ formatValue(data.summary.latest_close, 'currency') }} <span *ngIf="data.summary.latest_close_date">on {{ data.summary.latest_close_date }}</span></p>
+    </div>
+    <a class="analysis-link" [routerLink]="['/analysis', data.summary.ticker]">Open Stock Analysis</a>
+  </header>
+
+  <section class="cards">
+    <article><h2>Technical View</h2><strong>{{ data.summary.technical_signal || '—' }}</strong><p>{{ data.summary.technical_signal_date || 'No latest snapshot' }}</p></article>
+    <article><h2>Business Quality</h2><strong>{{ formatValue(data.summary.quality_score, 'score') }}</strong><p>{{ data.summary.quality_label }}</p></article>
+    <article><h2>Valuation</h2><strong>{{ formatValue(data.summary.valuation_score, 'score') }}</strong><p>{{ data.summary.valuation_label }}</p></article>
+  </section>
+
+  <article class="interpretation">
+    <h2>{{ data.combined_interpretation }}</h2>
+    <p>Relative valuation only, not intrinsic value or a DCF estimate.</p>
+  </article>
+
+  <section class="category-bars">
+    <h2>Business Quality Categories</h2>
+    <div *ngFor="let category of ['Growth','Profitability','Cash Generation','Financial Health']">
+      <label>{{ category }} <strong>{{ formatValue(data.category_breakdown[category], 'score') }}</strong></label>
+      <div class="bar"><span [style.width.%]="data.category_breakdown[category] ?? 0"></span></div>
+    </div>
+  </section>
+
+  <section class="metric-grid">
+    <article *ngFor="let group of ['Growth','Profitability','Cash Generation','Balance Sheet','Valuation','Shareholder Returns','Per-Share','Context','Red Flags']">
+      <h2>{{ group }}</h2>
+      <div class="metric-row" *ngFor="let metric of data.grouped_metrics[group] || []">
+        <div><strong>{{ metric.name }}</strong><small>{{ metric.meaning }}</small></div>
+        <span>{{ formatValue(metric.value, 'multiple') }}</span>
+      </div>
+      <p *ngIf="!(data.grouped_metrics[group]?.length)">—</p>
+    </article>
+  </section>
+
+  <section class="warnings" *ngIf="data.warnings.length">
+    <h2>Red Flags</h2><ul><li *ngFor="let warning of data.warnings">{{ warning }}</li></ul>
+  </section>
+  <footer>
+    <p>Source: {{ data.summary.source || 'Not loaded' }} · Fetched {{ data.summary.fetched_at || '—' }}</p>
+    <p>Coverage: {{ data.summary.data_coverage.available }} of {{ data.summary.data_coverage.total }} metrics ({{ data.summary.data_coverage.percent }}%).</p>
+    <p>{{ data.disclaimer }}</p>
+  </footer>
+</section>
+<div *ngIf="loading()" class="loading">Loading fundamentals…</div>
+<div *ngIf="errorMessage()" class="error" role="alert">{{ errorMessage() }}</div>

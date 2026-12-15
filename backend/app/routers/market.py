@@ -16,6 +16,8 @@ from app.schemas import (
     ScreenerResponseOut,
     StockDetailOut,
     StockSummaryOut,
+    FundamentalsListResponseOut,
+    FundamentalsDetailOut,
 )
 from app.security import get_current_user
 from app.services.indicators import generate_assistant_answer
@@ -32,6 +34,7 @@ from app.services.market_service import (
 from app.services.indicators import compute_indicators_from_bars, derive_signal_breakdown
 from app.services.price_stance import compute_price_stance
 from app.services.screener_service import get_stock_screener
+from app.services.fundamentals_service import compute_fundamentals
 
 router = APIRouter(prefix="/api/market", tags=["market"])
 
@@ -222,6 +225,156 @@ def stock_screener(
         page=page,
         page_size=page_size,
     )
+
+
+@router.get("/fundamentals", response_model=FundamentalsListResponseOut)
+def fundamentals_list(
+    q: str = Query(default="", max_length=60),
+    industry: str | None = Query(default=None, max_length=120),
+    quality: str | None = Query(default=None),
+    valuation: str | None = Query(default=None),
+    technical_signal: str | None = Query(default=None),
+    sort: str = Query(default="ticker"),
+    direction: str = Query(default="asc"),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=25, ge=1, le=100),
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+):
+    allowed_sorts = {"quality_score", "valuation_score", "revenue_growth", "roe", "pe_ratio", "market_cap", "ticker"}
+    allowed_directions = {"asc", "desc"}
+    allowed_quality = {"Strong", "Fair", "Weak", "Insufficient data"}
+    allowed_valuation = {"Attractive vs peers", "Fair vs peers", "Expensive vs peers", "Insufficient data"}
+    allowed_signals = {"BUY", "WATCH", "HOLD", "SELL"}
+    if sort not in allowed_sorts:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"Invalid sort: {sort}")
+    if direction not in allowed_directions:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"Invalid direction: {direction}")
+    if quality and quality not in allowed_quality:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"Invalid quality: {quality}")
+    if valuation and valuation not in allowed_valuation:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"Invalid valuation: {valuation}")
+    if technical_signal and technical_signal.upper() not in allowed_signals:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"Invalid technical_signal: {technical_signal}")
+
+    profiles = list(db.scalars(select(StockProfile).order_by(StockProfile.ticker.asc())).all())
+    industries = sorted({p.sector for p in profiles if p.sector})
+    items = [compute_fundamentals(db, p.ticker) for p in profiles]
+    needle = q.strip().lower()
+    if needle:
+        items = [i for i in items if needle in i["ticker"].lower() or needle in i["company"].lower()]
+    if industry:
+        items = [i for i in items if i["industry"].lower() == industry.lower()]
+    if quality:
+        items = [i for i in items if i["quality_label"] == quality]
+    if valuation:
+        items = [i for i in items if i["valuation_label"] == valuation]
+    if technical_signal:
+        signal = technical_signal.upper()
+        items = [i for i in items if i["technical_signal"] == signal]
+
+    def sort_value(item: dict):
+        if sort == "ticker":
+            return item["ticker"]
+        if sort == "market_cap":
+            return item["market_cap_billions"]
+        if sort == "revenue_growth":
+            return item["key_metrics"].get("revenue_growth_ttm_yoy")
+        if sort == "roe":
+            return item["key_metrics"].get("roe_ttm")
+        if sort == "pe_ratio":
+            return item["key_metrics"].get("pe_ttm")
+        return item.get(f"{sort}")
+
+    def sort_key(item: dict):
+        value = sort_value(item)
+        if value is None:
+            return (1, 0)
+        return (0, value if isinstance(value, (int, float, str)) else str(value))
+
+    non_null = [item for item in items if sort_key(item)[0] == 0]
+    null_items = [item for item in items if sort_key(item)[0] == 1]
+    non_null.sort(
+        key=lambda item: sort_key(item)[1],
+        reverse=(direction == "desc"),
+    )
+    items = non_null + null_items
+    total = len(items)
+    paged = items[(page - 1) * page_size: page * page_size]
+    fetched = [i["fetched_at"] for i in items if i["fetched_at"] is not None]
+    coverage = sum(i["source"] is not None for i in items)
+    fundamentals_count = sum(i["data_coverage"]["available"] > 0 for i in profiles)
+    return {
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "industries": industries,
+        "coverage_counts": {
+            "profiles": len(profiles),
+            "fundamentals_present": coverage,
+            "missing": len(profiles) - coverage,
+        },
+        "latest_fetched_at": max(fetched) if fetched else None,
+        "items": paged,
+    }
+
+
+@router.get("/fundamentals/{ticker}", response_model=FundamentalsDetailOut)
+def fundamentals_detail(
+    ticker: str,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+):
+    norm = ticker.strip().upper()
+    if db.scalar(select(StockProfile).where(StockProfile.ticker == norm)) is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Ticker not found.")
+    summary = compute_fundamentals(db, norm)
+    row = summary.get("row")
+    grouped: dict[str, list] = {
+        "Growth": [], "Profitability": [], "Cash Generation": [],
+        "Balance Sheet": [], "Valuation": [], "Shareholder Returns": [],
+        "Per-Share": [], "Context": [], "Red Flags": [],
+    }
+    if row is not None:
+        metric_groups = {
+            "Growth": ["revenue_growth_ttm_yoy","revenue_growth_3y","revenue_growth_5y","eps_growth_ttm_yoy","net_income_growth","fcf_growth"],
+            "Profitability": ["gross_margin_ttm","operating_margin_ttm","net_margin_ttm","ebitda_margin_ttm","roe_ttm","roa_ttm","roi_ttm"],
+            "Cash Generation": ["operating_cash_flow","free_cash_flow","free_cash_flow_per_share","free_cash_flow_margin","cash_conversion","capex_percent_revenue"],
+            "Balance Sheet": ["cash","total_debt","net_debt","debt_to_equity","net_debt_to_ebitda","interest_coverage","current_ratio","quick_ratio"],
+            "Valuation": ["pe_ttm","forward_pe","peg_ttm","price_to_sales_ttm","ev_sales","price_to_book","ev_ebitda_ttm","earnings_yield","free_cash_flow_yield"],
+            "Shareholder Returns": ["dividend_yield","dividend_payout_ratio","dividend_growth","share_count_change"],
+            "Per-Share": ["eps_ttm","net_income_per_share","revenue_per_share","book_value_per_share","cash_per_share","enterprise_value","shares_outstanding"],
+            "Context": ["beta"],
+        }
+        for group, fields in metric_groups.items():
+            for field in fields:
+                value = getattr(row, field, None)
+                grouped[group].append({
+                    "name": field.replace("_", " ").title(),
+                    "value": value,
+                    "peer_median": None,
+                    "percentile": None,
+                    "comparison_basis": "industry" if len(set(p.sector for p in db.scalars(select(StockProfile)).all() if p.sector == summary["industry"])) >= 10 else "all stored stocks",
+                    "meaning": "Stored metric; compare with peers rather than using an intrinsic valuation estimate.",
+                })
+        grouped["Red Flags"] = [{
+            "name": "Warning",
+            "value": None,
+            "peer_median": None,
+            "percentile": None,
+            "comparison_basis": "stored data",
+            "meaning": warning,
+        } for warning in summary["warnings"]]
+    summary.pop("row", None)
+    return {
+        "summary": summary,
+        "category_breakdown": summary["category_scores"],
+        "grouped_metrics": grouped,
+        "peer_median": {},
+        "warnings": summary["warnings"],
+        "disclaimer": "Educational use only. This is not financial advice or a personal recommendation.",
+        "combined_interpretation": summary["combined_title"],
+    }
 
 
 @router.get("/stocks", response_model=list[StockSummaryOut])

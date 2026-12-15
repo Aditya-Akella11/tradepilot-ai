@@ -2,7 +2,7 @@ import { CommonModule } from '@angular/common';
 import { Component, OnDestroy, OnInit, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { MatIconModule } from '@angular/material/icon';
-import { ActivatedRoute, Router } from '@angular/router';
+import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { IntradayCandlePoint, PriceStance, StockDetail, StockSummary, Timeframe } from '../../core/models/api.models';
 import { MarketService } from '../../core/services/market.service';
 import {
@@ -29,6 +29,7 @@ import { SignalBreakdownComponent } from '../../shared/components/signal-breakdo
     SignalBadgeComponent,
     RiskBadgeComponent,
     SignalBreakdownComponent,
+    RouterLink,
   ],
   templateUrl: './stock-analysis-page.component.html',
 })

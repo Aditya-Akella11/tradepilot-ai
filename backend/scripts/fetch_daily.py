@@ -5,7 +5,7 @@ The update is idempotent and never stores incomplete or invented daily bars.
 
 import re
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.database import SessionLocal
 from app.models import PriceBarDaily, StockProfile
@@ -28,12 +28,23 @@ def known_tickers(db) -> list[str]:
 
 def latest_stored_dates(db) -> dict[str, object | None]:
     latest: dict[str, object | None] = {}
-    rows = db.execute(select(PriceBarDaily.ticker, PriceBarDaily.date)).all()
+    rows = db.execute(
+        select(PriceBarDaily.ticker, func.max(PriceBarDaily.date))
+        .group_by(PriceBarDaily.ticker)
+    ).all()
     for ticker, bar_date in rows:
         normalized = _normalize_ticker(ticker)
         if normalized and (normalized not in latest or bar_date > latest[normalized]):
             latest[normalized] = bar_date
     return latest
+
+
+def latest_stored_date(db, ticker: str):
+    return db.scalar(
+        select(func.max(PriceBarDaily.date)).where(
+            func.upper(PriceBarDaily.ticker) == ticker
+        )
+    )
 
 
 def _safe_exception_message(exc: Exception) -> str:
@@ -64,15 +75,17 @@ def main() -> int:
             "failed": [],
         }
         exceptions: dict[str, str] = {}
+        latest = latest_stored_dates(db)
 
         for ticker in tickers:
-            before = latest_stored_dates(db).get(ticker)
+            before = latest.get(ticker)
             if before is not None and before >= target:
                 outcomes["already_current"].append(ticker)
                 continue
             try:
                 _bars, source = ensure_ticker_bars_up_to_today(db, ticker)
-                after = latest_stored_dates(db).get(ticker)
+                after = latest_stored_date(db, ticker)
+                latest[ticker] = after
                 if after is not None and after >= target:
                     outcomes["updated"].append(ticker)
                 elif source == "fetched_live_and_saved":
@@ -135,7 +148,7 @@ def main() -> int:
             return 1
 
         print(f"Coverage complete: {current_count}/{count} tickers current through {target}")
-        return 0
+        return 1 if outcomes["failed"] else 0
 
 
 if __name__ == "__main__":

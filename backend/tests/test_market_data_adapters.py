@@ -79,6 +79,145 @@ def test_daily_bar_fallback_order_and_log_label(live_adapter, monkeypatch):
     assert live_adapter.last_bars_provider == "history_fallback"
 
 
+def _bar(day, close=10):
+    return market_data.DailyBarData(
+        ticker="ABC",
+        date=day,
+        open=close,
+        high=close + 1,
+        low=close - 1,
+        close=close,
+        volume=100,
+    )
+
+
+def test_daily_bar_history_empty_uses_fallback_target(live_adapter, monkeypatch):
+    target = date(2026, 12, 14)
+    calls = []
+
+    def history(*_args, **_kwargs):
+        calls.append("history")
+        return []
+
+    def fallback(*_args, **_kwargs):
+        calls.append("history_fallback")
+        return [_bar(target)]
+
+    monkeypatch.setattr(live_adapter._history, "fetch_daily_bars", history)
+    monkeypatch.setattr(live_adapter._history_fallback, "fetch_daily_bars", fallback)
+    monkeypatch.setattr(live_adapter._verification, "fetch_daily_bars", lambda *_a, **_k: calls.append("verification"))
+
+    bars = live_adapter.fetch_daily_bars("ABC", date(2026, 12, 1), target)
+
+    assert [b.date for b in bars] == [target]
+    assert calls == ["history", "history_fallback"]
+    assert live_adapter.last_bars_provider == "history_fallback"
+
+
+def test_daily_bar_partial_sources_are_merged_and_deduplicated(live_adapter, monkeypatch):
+    end = date(2026, 12, 14)
+    monkeypatch.setattr(
+        live_adapter._history,
+        "fetch_daily_bars",
+        lambda *_a, **_k: [_bar(date(2026, 12, 11), 11), _bar(date(2026, 12, 12), 12)],
+    )
+    monkeypatch.setattr(
+        live_adapter._history_fallback,
+        "fetch_daily_bars",
+        lambda *_a, **_k: [_bar(date(2026, 12, 12), 999), _bar(end, 14)],
+    )
+    monkeypatch.setattr(
+        live_adapter._verification,
+        "fetch_daily_bars",
+        lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("later source should not be called")),
+    )
+
+    bars = live_adapter.fetch_daily_bars("ABC", date(2026, 12, 1), end)
+
+    assert [(b.date, b.close) for b in bars] == [
+        (date(2026, 12, 11), 11),
+        (date(2026, 12, 12), 12),
+        (end, 14),
+    ]
+    assert live_adapter.last_bars_provider == "history+history_fallback"
+
+
+def test_daily_bar_history_error_fallback_succeeds(live_adapter, monkeypatch):
+    def unavailable(*_args, **_kwargs):
+        raise market_data.MarketDataRequestError("history unavailable")
+
+    monkeypatch.setattr(live_adapter._history, "fetch_daily_bars", unavailable)
+    monkeypatch.setattr(live_adapter._history_fallback, "fetch_daily_bars", lambda *_a, **_k: [_bar(date(2026, 12, 14))])
+
+    bars = live_adapter.fetch_daily_bars("ABC", date(2026, 12, 1), date(2026, 12, 14))
+
+    assert len(bars) == 1
+    assert live_adapter.last_bars_provider == "history_fallback"
+
+
+def test_daily_bar_empty_history_and_fallback_verification_succeeds(live_adapter, monkeypatch):
+    monkeypatch.setattr(live_adapter._history, "fetch_daily_bars", lambda *_a, **_k: [])
+    monkeypatch.setattr(live_adapter._history_fallback, "fetch_daily_bars", lambda *_a, **_k: [])
+    monkeypatch.setattr(live_adapter._verification, "fetch_daily_bars", lambda *_a, **_k: [_bar(date(2026, 12, 14))])
+
+    bars = live_adapter.fetch_daily_bars("ABC", date(2026, 12, 1), date(2026, 12, 14))
+
+    assert len(bars) == 1
+    assert live_adapter.last_bars_provider == "verification"
+
+
+def test_daily_bar_all_sources_empty(live_adapter, monkeypatch):
+    monkeypatch.setattr(live_adapter._history, "fetch_daily_bars", lambda *_a, **_k: [])
+    monkeypatch.setattr(live_adapter._history_fallback, "fetch_daily_bars", lambda *_a, **_k: [])
+    monkeypatch.setattr(live_adapter._verification, "fetch_daily_bars", lambda *_a, **_k: [])
+
+    assert live_adapter.fetch_daily_bars("ABC", date(2026, 12, 1), date(2026, 12, 14)) == []
+    assert live_adapter.last_bars_provider == ""
+
+
+def test_daily_bar_all_sources_raise_combined_error(live_adapter, monkeypatch):
+    for name, adapter in (
+        ("history", live_adapter._history),
+        ("history_fallback", live_adapter._history_fallback),
+        ("verification", live_adapter._verification),
+    ):
+        def unavailable(*_args, _name=name, **_kwargs):
+            raise market_data.MarketDataRequestError(f"{_name} unavailable")
+        monkeypatch.setattr(adapter, "fetch_daily_bars", unavailable)
+
+    with pytest.raises(market_data.MarketDataRequestError) as exc:
+        live_adapter.fetch_daily_bars("ABC", date(2026, 12, 1), date(2026, 12, 14))
+
+    message = str(exc.value)
+    assert "history unavailable" in message
+    assert "history_fallback unavailable" in message
+    assert "verification unavailable" in message
+
+
+def test_daily_bar_filters_after_end_and_first_source_stops_early(live_adapter, monkeypatch):
+    end = date(2026, 12, 14)
+    monkeypatch.setattr(
+        live_adapter._history,
+        "fetch_daily_bars",
+        lambda *_a, **_k: [_bar(date(2026, 12, 13)), _bar(end), _bar(date(2026, 12, 15))],
+    )
+    monkeypatch.setattr(
+        live_adapter._history_fallback,
+        "fetch_daily_bars",
+        lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("fallback should not be called")),
+    )
+    monkeypatch.setattr(
+        live_adapter._verification,
+        "fetch_daily_bars",
+        lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("verification should not be called")),
+    )
+
+    bars = live_adapter.fetch_daily_bars("ABC", date(2026, 12, 1), end)
+
+    assert [b.date for b in bars] == [date(2026, 12, 13), end]
+    assert live_adapter.last_bars_provider == "history"
+
+
 def test_quote_fallback_order(live_adapter, monkeypatch):
     attempts = []
     expected_quote = market_data.QuoteData(
@@ -160,6 +299,37 @@ def test_primary_profile_uses_configured_wire_details(monkeypatch):
     ]
     assert all(call[1]["headers"] == {"X-Test-Token": "test-key"} for call in captured)
     assert profile.sector == "Technology"
+
+
+def test_primary_fundamentals_mapping_preserves_percentage_units_and_nulls():
+    adapter = market_data.PrimaryMarketDataAdapter(
+        "test-key",
+        "https://primary.example/root",
+        "X-Test-Token",
+        "sector",
+    )
+    fundamentals = adapter._map_fundamentals("ABC", {
+        "revenueGrowthTTM": 47.86,
+        "operatingMarginTTM": 32.5,
+        "epsTTM": 6.25,
+        "epsGrowthTTM": 18.75,
+        "freeCashFlowTTM": 120,
+        "freeCashFlowPerShareTTM": 4.8,
+        "revenueTTM": 1000,
+        "netIncomePerShareTTM": 6.25,
+        "peTTM": 20,
+        "dividendYieldIndicatedAnnual": 2.5,
+        "unknownMetric": "bad",
+    })
+
+    assert fundamentals.revenue_growth_ttm_yoy == 47.86
+    assert fundamentals.operating_margin_ttm == 32.5
+    assert fundamentals.free_cash_flow_margin == 12.0
+    assert fundamentals.cash_conversion == pytest.approx(0.768)
+    assert fundamentals.earnings_yield == 5.0
+    assert fundamentals.dividend_yield == 2.5
+    assert fundamentals.beta is None
+    assert fundamentals.quick_ratio is None
 
 
 def test_history_fallback_uses_configured_base_and_existing_endpoint(monkeypatch):

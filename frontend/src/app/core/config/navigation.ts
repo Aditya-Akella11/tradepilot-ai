@@ -42,6 +42,14 @@ export const APP_NAV_ITEMS: readonly NavItem[] = [
     primaryMobile: true,
   },
   {
+    id: 'fundamentals',
+    path: '/fundamentals',
+    label: 'Fundamentals',
+    shortLabel: 'Fundamentals',
+    icon: 'monitoring',
+    primaryMobile: true,
+  },
+  {
     id: 'assistant',
     path: '/assistant',
     label: 'AI Assistant',
