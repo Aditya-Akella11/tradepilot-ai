@@ -246,6 +246,58 @@ class ScreenerResponseOut(BaseModel):
     sectors: list[str]
 
 
+class FundamentalsSummaryOut(BaseModel):
+    ticker: str
+    company: str
+    industry: str
+    market_cap: str
+    market_cap_billions: float | None = None
+    latest_close: float | None = None
+    latest_close_date: date | None = None
+    technical_signal: SignalType | None = None
+    technical_signal_date: date | None = None
+    quality_score: float | None = None
+    quality_label: str
+    valuation_score: float | None = None
+    valuation_label: str
+    category_scores: dict[str, float | None]
+    key_metrics: dict[str, float | None]
+    fcf_yield: float | None = None
+    data_coverage: dict[str, int | float]
+    fetched_at: datetime | None = None
+    combined_title: str
+    source: str | None = None
+
+
+class FundamentalsListResponseOut(BaseModel):
+    total: int
+    page: int
+    page_size: int
+    industries: list[str]
+    coverage_counts: dict[str, int]
+    latest_fetched_at: datetime | None = None
+    items: list[FundamentalsSummaryOut]
+
+
+class FundamentalsMetricRowOut(BaseModel):
+    name: str
+    value: float | None
+    peer_median: float | None = None
+    percentile: float | None = None
+    comparison_basis: str
+    meaning: str
+
+
+class FundamentalsDetailOut(BaseModel):
+    summary: FundamentalsSummaryOut
+    category_breakdown: dict[str, float | None]
+    grouped_metrics: dict[str, list[FundamentalsMetricRowOut]]
+    peer_median: dict[str, float | None]
+    warnings: list[str]
+    disclaimer: str
+    combined_interpretation: str
+
+
 class StockDetailOut(StockSummaryOut):
     ai_summary: str
     key_bullish_points: list[str]
@@ -254,6 +306,7 @@ class StockDetailOut(StockSummaryOut):
     history: list[CandleBarOut]
     indicators: TechnicalIndicatorsOut
     signal_breakdown: SignalBreakdownOut
+    fundamentals_summary: FundamentalsSummaryOut | None = None
 
 
 class MarketOverviewOut(BaseModel):

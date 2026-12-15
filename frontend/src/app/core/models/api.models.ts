@@ -217,6 +217,59 @@ export interface StockDetail extends StockSummary {
   history: CandleBar[];
   indicators: TechnicalIndicators;
   signal_breakdown: SignalBreakdown;
+  fundamentals_summary: FundamentalsSummary | null;
+}
+
+export interface FundamentalsSummary {
+  ticker: string;
+  company: string;
+  industry: string;
+  market_cap: string;
+  market_cap_billions: number | null;
+  latest_close: number | null;
+  latest_close_date: string | null;
+  technical_signal: SignalType | null;
+  technical_signal_date: string | null;
+  quality_score: number | null;
+  quality_label: string;
+  valuation_score: number | null;
+  valuation_label: string;
+  category_scores: Record<string, number | null>;
+  key_metrics: Record<string, number | null>;
+  fcf_yield: number | null;
+  data_coverage: { available: number; total: number; percent: number };
+  fetched_at: string | null;
+  combined_title: string;
+  source: string | null;
+}
+
+export interface FundamentalsListResponse {
+  total: number;
+  page: number;
+  page_size: number;
+  industries: string[];
+  coverage_counts: { profiles: number; fundamentals_present: number; missing: number };
+  latest_fetched_at: string | null;
+  items: FundamentalsSummary[];
+}
+
+export interface FundamentalsMetricRow {
+  name: string;
+  value: number | null;
+  peer_median: number | null;
+  percentile: number | null;
+  comparison_basis: string;
+  meaning: string;
+}
+
+export interface FundamentalsDetail {
+  summary: FundamentalsSummary;
+  category_breakdown: Record<string, number | null>;
+  grouped_metrics: Record<string, FundamentalsMetricRow[]>;
+  peer_median: Record<string, number | null>;
+  warnings: string[];
+  disclaimer: string;
+  combined_interpretation: string;
 }
 
 export interface MarketOverview {

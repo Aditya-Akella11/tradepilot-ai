@@ -17,6 +17,8 @@ import {
   StockDetail,
   StockSummary,
   WatchlistItem,
+  FundamentalsListResponse,
+  FundamentalsDetail,
 } from '../models/api.models';
 
 export const MAX_WATCHLIST = 10;
@@ -91,6 +93,23 @@ export class MarketService {
       this.http.get<ScreenerResponse>(`${environment.apiUrl}/api/market/screener`, {
         params,
       })
+    );
+  }
+
+  async loadFundamentals(params: Record<string, string>): Promise<FundamentalsListResponse> {
+    return firstValueFrom(
+      this.http.get<FundamentalsListResponse>(
+        `${environment.apiUrl}/api/market/fundamentals`,
+        { params },
+      ),
+    );
+  }
+
+  async loadFundamentalsDetail(ticker: string): Promise<FundamentalsDetail> {
+    return firstValueFrom(
+      this.http.get<FundamentalsDetail>(
+        `${environment.apiUrl}/api/market/fundamentals/${encodeURIComponent(ticker.toUpperCase())}`,
+      ),
     );
   }
 

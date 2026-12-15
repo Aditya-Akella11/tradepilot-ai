@@ -2,6 +2,7 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
+import math
 
 import httpx
 
@@ -75,6 +76,59 @@ class CompanyProfileData:
 
 
 @dataclass
+class FundamentalsData:
+    ticker: str
+    revenue_growth_ttm_yoy: float | None = None
+    revenue_growth_3y: float | None = None
+    revenue_growth_5y: float | None = None
+    eps_growth_ttm_yoy: float | None = None
+    net_income_growth: float | None = None
+    fcf_growth: float | None = None
+    gross_margin_ttm: float | None = None
+    operating_margin_ttm: float | None = None
+    net_margin_ttm: float | None = None
+    ebitda_margin_ttm: float | None = None
+    roe_ttm: float | None = None
+    roa_ttm: float | None = None
+    roi_ttm: float | None = None
+    operating_cash_flow: float | None = None
+    free_cash_flow: float | None = None
+    free_cash_flow_per_share: float | None = None
+    free_cash_flow_margin: float | None = None
+    cash_conversion: float | None = None
+    capex_percent_revenue: float | None = None
+    cash: float | None = None
+    total_debt: float | None = None
+    net_debt: float | None = None
+    debt_to_equity: float | None = None
+    net_debt_to_ebitda: float | None = None
+    interest_coverage: float | None = None
+    current_ratio: float | None = None
+    quick_ratio: float | None = None
+    pe_ttm: float | None = None
+    forward_pe: float | None = None
+    peg_ttm: float | None = None
+    price_to_sales_ttm: float | None = None
+    ev_sales: float | None = None
+    price_to_book: float | None = None
+    ev_ebitda_ttm: float | None = None
+    earnings_yield: float | None = None
+    free_cash_flow_yield: float | None = None
+    dividend_yield: float | None = None
+    dividend_payout_ratio: float | None = None
+    dividend_growth: float | None = None
+    share_count_change: float | None = None
+    eps_ttm: float | None = None
+    net_income_per_share: float | None = None
+    revenue_per_share: float | None = None
+    book_value_per_share: float | None = None
+    cash_per_share: float | None = None
+    enterprise_value: float | None = None
+    shares_outstanding: float | None = None
+    beta: float | None = None
+
+
+@dataclass
 class IntradayCandleData:
     time: str  # ISO timestamp (UTC)
     open: float
@@ -116,6 +170,16 @@ def _format_market_cap(millions: float | None) -> str:
     if millions >= 1_000:
         return f"${millions / 1_000:.1f}B"
     return f"${millions:.0f}M"
+
+
+def _safe_float(value: object) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+        return number if math.isfinite(number) else None
+    except (TypeError, ValueError):
+        return None
 
 
 def _url(base_url: str, path: str = "") -> str:
@@ -353,6 +417,24 @@ class PrimaryMarketDataAdapter:
         )
 
     def fetch_company_profile(self, ticker: str) -> CompanyProfileData:
+        profile, _fundamentals = self.fetch_company_profile_and_fundamentals(ticker)
+        return profile
+
+    def _fetch_metrics(self, ticker: str) -> dict:
+        data = _get_json(
+            _url(self.base_url, "stock/metric"),
+            headers=self._headers(),
+            params={"symbol": ticker.upper(), "metric": "all"},
+            source=self.name,
+        )
+        return data.get("metric", {}) if isinstance(data, dict) else {}
+
+    def fetch_fundamentals(self, ticker: str) -> FundamentalsData:
+        return self._map_fundamentals(ticker, self._fetch_metrics(ticker))
+
+    def fetch_company_profile_and_fundamentals(
+        self, ticker: str
+    ) -> tuple[CompanyProfileData, FundamentalsData | None]:
         data = _get_json(
             _url(self.base_url, "stock/profile2"),
             headers=self._headers(), params={"symbol": ticker.upper()}, source=self.name,
@@ -363,23 +445,23 @@ class PrimaryMarketDataAdapter:
             )
         pe_ratio = "-"
         dividend_yield = "-"
+        fundamentals: FundamentalsData | None = None
         try:
-            metric = _get_json(
-                _url(self.base_url, "stock/metric"),
-                headers=self._headers(),
-                params={"symbol": ticker.upper(), "metric": "all"},
-                source=self.name,
-            )
-            m = metric.get("metric", {}) if isinstance(metric, dict) else {}
+            m = self._fetch_metrics(ticker)
+            fundamentals = self._map_fundamentals(ticker, m)
             pe = m.get("peBasicExclExtraTTM") or m.get("peTTM")
             if pe:
-                pe_ratio = f"{float(pe):.1f}x"
+                pe_value = _safe_float(pe)
+                if pe_value is not None:
+                    pe_ratio = f"{pe_value:.1f}x"
             dy = m.get("dividendYieldIndicatedAnnual") or m.get("currentDividendYieldTTM")
             if dy:
-                dividend_yield = f"{float(dy):.2f}%"
+                dy_value = _safe_float(dy)
+                if dy_value is not None:
+                    dividend_yield = f"{dy_value:.2f}%"
         except MarketDataRequestError:
             pass
-        return CompanyProfileData(
+        profile = CompanyProfileData(
             ticker=ticker.upper(),
             name=str(data.get("name")),
             sector=str(data.get(self._sector_field) or "Unknown"),
@@ -394,6 +476,96 @@ class PrimaryMarketDataAdapter:
                 and float(data["marketCapitalization"]) > 0
                 else None
             ),
+        )
+        return profile, fundamentals
+
+    def _map_fundamentals(self, ticker: str, m: dict) -> FundamentalsData:
+        def first(*keys: str) -> float | None:
+            for key in keys:
+                value = _safe_float(m.get(key))
+                if value is not None:
+                    return value
+            return None
+
+        operating_cash_flow = first("operatingCashFlowTTM", "operatingCashFlowAnnual")
+        free_cash_flow = first("freeCashFlowTTM", "freeCashFlowAnnual")
+        revenue = first("revenueTTM", "totalRevenueTTM")
+        fcf_per_share = first("fcfPerShareTTM", "freeCashFlowPerShareTTM")
+        net_income_per_share = first("netIncomePerShareTTM", "epsBasicExclExtraItemsTTM")
+        total_debt = first("totalDebt", "totalDebtAnnual", "totalDebtMRQ")
+        cash = first("cash", "cashAndShortTermInvestments", "cashEquivalents")
+        net_debt = first("netDebt", "netDebtAnnual")
+        if net_debt is None and total_debt is not None and cash is not None:
+            net_debt = total_debt - cash
+        pe = first("peTTM", "peBasicExclExtraTTM")
+        earnings_yield = 100.0 / pe if pe is not None and pe > 0 else None
+        cash_conversion = (
+            fcf_per_share / net_income_per_share
+            if fcf_per_share is not None
+            and net_income_per_share is not None
+            and net_income_per_share > 0
+            else None
+        )
+        fcf_margin = (
+            free_cash_flow / revenue * 100.0
+            if free_cash_flow is not None and revenue not in (None, 0)
+            else None
+        )
+        capex = first("capexTTM", "capitalExpendituresTTM")
+        capex_percent = (
+            abs(capex) / revenue * 100.0
+            if capex is not None and revenue not in (None, 0)
+            else None
+        )
+        return FundamentalsData(
+            ticker=ticker.upper(),
+            revenue_growth_ttm_yoy=first("revenueGrowthTTM", "revenueGrowthQuarterlyYoy"),
+            revenue_growth_3y=first("revenueGrowth3Year"),
+            revenue_growth_5y=first("revenueGrowth5Year"),
+            eps_growth_ttm_yoy=first("epsGrowthTTM", "earningsGrowthTTM"),
+            net_income_growth=first("netIncomeGrowthTTM", "netIncomeGrowth"),
+            fcf_growth=first("freeCashFlowGrowthTTM", "fcfGrowthTTM"),
+            gross_margin_ttm=first("grossMarginTTM", "grossMarginAnnual"),
+            operating_margin_ttm=first("operatingMarginTTM", "operatingMarginAnnual"),
+            net_margin_ttm=first("netMarginTTM", "netMarginAnnual"),
+            ebitda_margin_ttm=first("ebitdaMarginTTM", "ebitdaMarginAnnual"),
+            roe_ttm=first("roeTTM", "roeAnnual"),
+            roa_ttm=first("roaTTM", "roaAnnual"),
+            roi_ttm=first("roiTTM", "roiAnnual", "roicTTM"),
+            operating_cash_flow=operating_cash_flow,
+            free_cash_flow=free_cash_flow,
+            free_cash_flow_per_share=fcf_per_share,
+            free_cash_flow_margin=fcf_margin,
+            cash_conversion=cash_conversion,
+            capex_percent_revenue=capex_percent,
+            cash=cash,
+            total_debt=total_debt,
+            net_debt=net_debt,
+            debt_to_equity=first("totalDebt/totalEquityAnnual", "debtEquityRatioAnnual", "longTermDebt/equityAnnual"),
+            net_debt_to_ebitda=first("netDebtToEBITDATTM", "netDebt/EBITDA"),
+            interest_coverage=first("netInterestCoverageAnnual", "interestCoverageTTM"),
+            current_ratio=first("currentRatioAnnual", "currentRatioTTM", "currentRatioQuarterly"),
+            quick_ratio=first("quickRatioAnnual", "quickRatioTTM", "quickRatioQuarterly"),
+            pe_ttm=pe,
+            forward_pe=first("peForward", "forwardPE"),
+            peg_ttm=first("pegTTM", "pegAnnual"),
+            price_to_sales_ttm=first("psTTM", "priceToSalesTTM"),
+            ev_sales=first("evToSalesTTM", "enterpriseValueSales"),
+            price_to_book=first("pbAnnual", "pbTTM", "ptbvAnnual"),
+            ev_ebitda_ttm=first("evEbitdaTTM", "enterpriseValueOverEBITDATTM"),
+            earnings_yield=earnings_yield,
+            dividend_yield=first("dividendYieldIndicatedAnnual", "currentDividendYieldTTM"),
+            dividend_payout_ratio=first("payoutRatioTTM", "dividendPayoutRatioTTM"),
+            dividend_growth=first("dividendGrowthRate5Year", "dividendGrowthTTM"),
+            share_count_change=first("sharesOutstandingChangeTTM"),
+            eps_ttm=first("epsTTM", "epsBasicExclExtraItemsTTM", "epsExclExtraItemsTTM"),
+            net_income_per_share=net_income_per_share,
+            revenue_per_share=first("revenuePerShareTTM", "salesPerShareAnnual"),
+            book_value_per_share=first("bookValuePerShareAnnual", "bookValuePerShareQuarterly"),
+            cash_per_share=first("cashPerShareAnnual", "cashPerShareQuarterly"),
+            enterprise_value=first("enterpriseValue", "enterpriseValueMRQ"),
+            shares_outstanding=first("sharesOutstanding", "shareOutstanding"),
+            beta=first("beta"),
         )
 
     def fetch_intraday_candles(self, ticker: str, day: date) -> list[IntradayCandleData]:
@@ -551,15 +723,35 @@ class LiveMarketDataAdapter(MarketDataAdapter):
 
     def fetch_daily_bars(self, ticker: str, start_date: date, end_date: date) -> list[DailyBarData]:
         errors: list[str] = []
-        for adapter in (self._history, self._history_fallback, self._verification):
+        merged: dict[tuple[str, date], DailyBarData] = {}
+        contributed_sources: dict[str, str] = {}
+        configured_sources = (
+            ("history", self._history),
+            ("history_fallback", self._history_fallback),
+            ("verification", self._verification),
+        )
+        for neutral_name, adapter in configured_sources:
             if adapter is None:
                 continue
             try:
                 bars = adapter.fetch_daily_bars(ticker, start_date, end_date)
-                self.last_bars_provider = adapter.name
-                return bars
             except MarketDataRequestError as exc:
-                errors.append(str(exc))
+                errors.append(f"{neutral_name}: {exc}")
+                continue
+
+            for bar in bars:
+                if bar.date > end_date:
+                    continue
+                key = (bar.ticker.strip().upper(), bar.date)
+                if key not in merged:
+                    merged[key] = bar
+                    contributed_sources[neutral_name] = neutral_name
+
+            if merged:
+                latest_date = max(bar.date for bar in merged.values())
+                if latest_date >= end_date:
+                    break
+
         if not (self._history or self._history_fallback or self._verification):
             raise MarketDataConfigurationError(
                 "MARKET_DATA_HISTORY_API_KEY",
@@ -567,7 +759,19 @@ class LiveMarketDataAdapter(MarketDataAdapter):
                 "MARKET_DATA_HISTORY_FALLBACK_API_KEY",
                 "MARKET_DATA_HISTORY_FALLBACK_BASE_URL",
             )
-        raise MarketDataRequestError("; ".join(errors) or "No source returned daily bars.")
+
+        result = sorted(merged.values(), key=lambda bar: bar.date)
+        if result:
+            source_names = list(contributed_sources)
+            self.last_bars_provider = (
+                source_names[0] if len(source_names) == 1
+                else "+".join(source_names)
+            )
+            return result
+        if errors:
+            raise MarketDataRequestError("; ".join(errors))
+        self.last_bars_provider = ""
+        return []
 
     def fetch_quote(self, ticker: str) -> QuoteData:
         errors: list[str] = []
@@ -593,6 +797,15 @@ class LiveMarketDataAdapter(MarketDataAdapter):
                 "MARKET_DATA_PRIMARY_API_KEY", "MARKET_DATA_PRIMARY_BASE_URL"
             )
         return self._primary.fetch_company_profile(ticker)
+
+    def fetch_company_profile_and_fundamentals(
+        self, ticker: str
+    ) -> tuple[CompanyProfileData, FundamentalsData | None]:
+        if self._primary is None:
+            raise MarketDataConfigurationError(
+                "MARKET_DATA_PRIMARY_API_KEY", "MARKET_DATA_PRIMARY_BASE_URL"
+            )
+        return self._primary.fetch_company_profile_and_fundamentals(ticker)
 
     def fetch_intraday_candles(self, ticker: str, day: date) -> tuple[list[IntradayCandleData], str]:
         if self._primary is None:
