@@ -127,26 +127,36 @@ def test_screener_and_overview_log_loaded_bar_counts(
     assert response.status_code == 201
     caplog.set_level(logging.INFO)
     engine = db_session_factory.kw["bind"]
-    bar_queries = []
+    bar_loading_queries = []
+    cache_version_queries = []
 
     def capture_bar_query(
         _connection, _cursor, statement, _parameters, _context, _executemany
     ):
-        if "price_bars_daily" in statement.lower():
-            bar_queries.append(statement)
+        normalized = statement.lower()
+        if "price_bars_daily" not in normalized:
+            return
+        if "row_number" in normalized:
+            bar_loading_queries.append(statement)
+        elif "max(price_bars_daily.id)" in normalized:
+            cache_version_queries.append(statement)
 
     event.listen(engine, "before_cursor_execute", capture_bar_query)
     try:
         screener = client.get("/api/market/screener", params={"q": "AAPL"})
-        screener_bar_queries = len(bar_queries)
-        bar_queries.clear()
+        screener_bar_queries = len(bar_loading_queries)
+        screener_version_queries = len(cache_version_queries)
+        bar_loading_queries.clear()
+        cache_version_queries.clear()
         overview = client.get("/api/market/overview")
-        overview_bar_queries = len(bar_queries)
+        overview_bar_queries = len(bar_loading_queries)
+        overview_version_queries = len(cache_version_queries)
     finally:
         event.remove(engine, "before_cursor_execute", capture_bar_query)
 
     assert screener.status_code == overview.status_code == 200
     assert screener_bar_queries == overview_bar_queries == 1
+    assert screener_version_queries == overview_version_queries == 1
     assert "screener loaded" in caplog.text.lower()
     assert "market overview loaded" in caplog.text.lower()
     assert "bar rows" in caplog.text.lower()
