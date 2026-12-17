@@ -39,7 +39,12 @@ from app.schemas import (
 )
 from app.services.cache import quote_cache
 from app.services.fundamentals_service import compute_fundamentals
-from app.services.read_cache import market_read_cache
+from app.services.read_cache import (
+    market_read_cache,
+    persistent_cache_get,
+    persistent_cache_key,
+    persistent_cache_set,
+)
 from app.services.indicators import (
     compute_indicators_from_bars,
     derive_ai_summary,
@@ -740,7 +745,15 @@ def get_stock_detail(db: Session, ticker: str) -> StockDetailOut | None:
     except TickerNotFoundError:
         return None
 
-    bars, data_source = ensure_ticker_bars_up_to_today(db, norm)
+    try:
+        bars, data_source = ensure_ticker_bars_up_to_today(db, norm)
+    except Exception:
+        db.rollback()
+        bars = _load_chart_bars(db, norm)
+        if not bars:
+            raise
+        data_source = "from_database"
+        logger.exception("Gap-fill failed for %s; serving stored bars", norm)
     summary = _summary_from_bars(profile, bars, data_source)
     if summary is None:
         return None
@@ -754,7 +767,34 @@ def get_stock_detail(db: Session, ticker: str) -> StockDetailOut | None:
     if bars:
         breakdown = _enrich_breakdown_with_snapshot(db, norm, breakdown, bars[-1].date)
 
-    fundamentals = compute_fundamentals(db, norm)
+    try:
+        fundamentals = compute_fundamentals(db, norm)
+    except Exception:
+        db.rollback()
+        logger.exception("Fundamentals summary failed for %s", norm)
+        fundamentals = {
+            "ticker": norm,
+            "company": profile.name,
+            "industry": profile.sector,
+            "market_cap": profile.market_cap,
+            "market_cap_billions": profile.market_cap_billions,
+            "latest_close": summary.price,
+            "latest_close_date": summary.latest_bar_date,
+            "technical_signal": summary.signal,
+            "technical_signal_date": summary.latest_bar_date,
+            "quality_score": None,
+            "quality_label": "Insufficient data",
+            "valuation_score": None,
+            "valuation_label": "Insufficient data",
+            "category_scores": {},
+            "key_metrics": {},
+            "fcf_yield": None,
+            "data_coverage": {"available": 0, "total": 47, "percent": 0.0},
+            "fetched_at": None,
+            "combined_title": "Fundamentals temporarily unavailable",
+            "warnings": ["Fundamentals summary could not be loaded."],
+            "source": None,
+        }
     fundamentals.pop("row", None)
     fundamentals_summary = FundamentalsSummaryOut(**fundamentals)
 
@@ -799,13 +839,25 @@ def _index_from_bars(
 
 
 def get_market_overview(db: Session) -> MarketOverviewOut:
-    key = ("market-overview", market_read_version(db))
+    version = market_read_version(db)
+    key = ("market-overview", version)
     cached = market_read_cache.get(key)
     if cached is not None:
         logger.info("Market overview cache hit loaded 0 bar rows")
         return cached
+    persistent_key = persistent_cache_key("market-overview", version)
+    payload = persistent_cache_get(db, persistent_key)
+    if payload:
+        try:
+            result = MarketOverviewOut.model_validate_json(payload)
+            market_read_cache.set(key, result)
+            logger.info("Market overview persistent cache hit loaded 0 bar rows")
+            return result
+        except Exception:
+            pass
     result = _build_market_overview(db)
     market_read_cache.set(key, result)
+    persistent_cache_set(db, persistent_key, result.model_dump_json())
     return result
 
 

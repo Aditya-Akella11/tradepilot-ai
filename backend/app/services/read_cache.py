@@ -37,4 +37,57 @@ class BoundedTTLCache:
             self._entries.clear()
 
 
-market_read_cache = BoundedTTLCache()
+market_read_cache = BoundedTTLCache(ttl_seconds=6 * 60 * 60)
+
+
+def persistent_cache_key(name: str, version: object) -> str:
+    import hashlib
+
+    digest = hashlib.sha256(repr(version).encode()).hexdigest()
+    return f"{name}:{digest}"
+
+
+def persistent_cache_get(db, key: str) -> str | None:
+    from sqlalchemy import select
+
+    from app.models import MarketReadCacheEntry
+
+    try:
+        return db.scalar(
+            select(MarketReadCacheEntry.payload).where(
+                MarketReadCacheEntry.cache_key == key
+            )
+        )
+    except Exception:
+        db.rollback()
+        return None
+
+
+def persistent_cache_set(db, key: str, payload: str) -> None:
+    from sqlalchemy import select
+
+    from app.models import MarketReadCacheEntry
+
+    try:
+        entry = db.scalar(
+            select(MarketReadCacheEntry).where(
+                MarketReadCacheEntry.cache_key == key
+            )
+        )
+        if entry is None:
+            db.add(MarketReadCacheEntry(cache_key=key, payload=payload))
+        else:
+            entry.payload = payload
+        # Keep only latest entry per cache name to bound storage.
+        prefix = key.split(":", 1)[0] + ":"
+        stale = db.scalars(
+            select(MarketReadCacheEntry).where(
+                MarketReadCacheEntry.cache_key.like(prefix + "%"),
+                MarketReadCacheEntry.cache_key != key,
+            )
+        ).all()
+        for old in stale:
+            db.delete(old)
+        db.commit()
+    except Exception:
+        db.rollback()

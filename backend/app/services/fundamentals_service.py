@@ -46,20 +46,23 @@ def _financial_company(industry: str) -> bool:
 
 
 def _latest_signals(db: Session) -> dict[str, tuple[str, date]]:
-    latest = (
+    latest_dates = (
         select(
             SignalSnapshot.ticker.label("ticker"),
-            SignalSnapshot.signal.label("signal"),
-            SignalSnapshot.bar_date.label("bar_date"),
-            func.row_number().over(
-                partition_by=SignalSnapshot.ticker,
-                order_by=SignalSnapshot.bar_date.desc(),
-            ).label("position"),
-        ).subquery()
+            func.max(SignalSnapshot.bar_date).label("bar_date"),
+        )
+        .group_by(SignalSnapshot.ticker)
+        .subquery()
     )
     rows = db.execute(
-        select(latest.c.ticker, latest.c.signal, latest.c.bar_date).where(
-            latest.c.position == 1
+        select(
+            SignalSnapshot.ticker,
+            SignalSnapshot.signal,
+            SignalSnapshot.bar_date,
+        ).join(
+            latest_dates,
+            (SignalSnapshot.ticker == latest_dates.c.ticker)
+            & (SignalSnapshot.bar_date == latest_dates.c.bar_date),
         )
     ).all()
     return {
@@ -93,22 +96,22 @@ def load_fundamentals_context(db: Session) -> FundamentalsContext:
         row.ticker: row
         for row in db.scalars(select(StockFundamentals)).all()
     }
-    latest_bars = (
+    latest_dates = (
         select(
             PriceBarDaily.ticker.label("ticker"),
-            PriceBarDaily.close.label("close"),
-            PriceBarDaily.date.label("date"),
-            func.row_number().over(
-                partition_by=PriceBarDaily.ticker,
-                order_by=PriceBarDaily.date.desc(),
-            ).label("position"),
-        ).subquery()
+            func.max(PriceBarDaily.date).label("date"),
+        )
+        .group_by(PriceBarDaily.ticker)
+        .subquery()
     )
     latest_closes = {
         ticker: (float(close), bar_date)
         for ticker, close, bar_date in db.execute(
-            select(latest_bars.c.ticker, latest_bars.c.close, latest_bars.c.date)
-            .where(latest_bars.c.position == 1)
+            select(PriceBarDaily.ticker, PriceBarDaily.close, PriceBarDaily.date).join(
+                latest_dates,
+                (PriceBarDaily.ticker == latest_dates.c.ticker)
+                & (PriceBarDaily.date == latest_dates.c.date),
+            )
         ).all()
     }
     latest_signals = _latest_signals(db)

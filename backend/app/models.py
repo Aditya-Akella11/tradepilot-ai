@@ -135,6 +135,17 @@ class StockProfile(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="true")
 
 
+class MarketReadCacheEntry(Base):
+    __tablename__ = "market_read_cache"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    cache_key: Mapped[str] = mapped_column(String(128), unique=True, nullable=False, index=True)
+    payload: Mapped[str] = mapped_column(Text, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
+    )
+
+
 class StockFundamentals(Base):
     __tablename__ = "stock_fundamentals"
     __table_args__ = (UniqueConstraint("ticker", name="uq_stock_fundamentals_ticker"),)

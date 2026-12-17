@@ -239,6 +239,7 @@ def _run_grouped_stage(
     history_start: date,
     limit: int,
     stats: dict,
+    include_historical: bool = False,
 ) -> tuple[date, ...]:
     cursor = _read_grouped_cursor(db)
     can_grouped = hasattr(adapter, "fetch_grouped_daily_bars") and (
@@ -250,7 +251,7 @@ def _run_grouped_stage(
             for ticker in tickers
         ):
             stats["status"] = "unavailable (not configured)"
-        stats["deferred"] = 1 if cursor else 0
+        stats["deferred"] = 1 if cursor and include_historical else 0
         return ()
     if not tickers:
         return ()
@@ -275,7 +276,7 @@ def _run_grouped_stage(
         for requested_date in _weekdays(recent_start, target - timedelta(days=1))
         if requested_date not in successful_dates
     ]
-    if not missing_target and cursor is None and not recent_dates:
+    if not missing_target and not recent_dates and (cursor is None or not include_historical):
         return ()
 
     if cursor:
@@ -294,22 +295,28 @@ def _run_grouped_stage(
         ordered_dates.append(target)
     # Repair recent holes before resuming older historical backfill.
     ordered_dates.extend(sorted(set(recent_dates), reverse=True))
-    ordered_dates.extend(
+    historical_dates = [
         requested_date
         for requested_date in sorted(set(pending), reverse=True)
-        if requested_date != target and requested_date not in successful_dates
-    )
+        if requested_date != target
+        and requested_date not in successful_dates
+        and requested_date not in recent_dates
+    ]
+    stats["historical_skipped"] = 0 if include_historical else len(historical_dates)
+    if include_historical:
+        ordered_dates.extend(historical_dates)
     ordered_dates = list(dict.fromkeys(ordered_dates))
     stats["deferred"] = max(0, len(ordered_dates) - limit)
     if not ordered_dates:
-        if cursor:
+        if cursor and include_historical:
             _write_grouped_cursor(db, backfill_target, None, "complete")
         return ()
 
     dates_to_process = ordered_dates[:limit]
     _progress(
         f"Grouped stage: {len(dates_to_process)} date(s) to process, "
-        f"{stats['deferred']} deferred"
+        f"{stats['deferred']} deferred, "
+        f"{stats.get('historical_skipped', 0)} historical skipped"
     )
     succeeded_dates: list[date] = []
     for index, requested_date in enumerate(dates_to_process):
@@ -462,6 +469,11 @@ def main(argv: list[str] | None = None) -> int:
         default=DEFAULT_GROUPED_DATE_LIMIT,
         help="Maximum grouped dates to request this run (1-100).",
     )
+    parser.add_argument(
+        "--include-historical-backfill",
+        action="store_true",
+        help="Also process old grouped historical dates (default: recent only).",
+    )
     args = parser.parse_args(argv if argv is not None else [])
     if not 1 <= args.grouped_date_limit <= MAX_GROUPED_DATE_LIMIT:
         parser.error(
@@ -519,6 +531,7 @@ def main(argv: list[str] | None = None) -> int:
             "inserted": 0,
             "updated": 0,
             "deferred": 0,
+            "historical_skipped": 0,
             "rate_limited": 0,
             "source_unavailable": 0,
             "status": "skipped",
@@ -541,6 +554,7 @@ def main(argv: list[str] | None = None) -> int:
             settings.history_start_date,
             args.grouped_date_limit,
             grouped_stats,
+            include_historical=args.include_historical_backfill,
         )
         latest_after_grouped = (
             latest_stored_dates(db)
