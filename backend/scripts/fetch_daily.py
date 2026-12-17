@@ -249,7 +249,23 @@ def _run_grouped_stage(
         latest_dates.get(ticker) is None or latest_dates[ticker] < target
         for ticker in tickers
     )
-    if not missing_target and cursor is None:
+
+    successful_dates = set(
+        db.scalars(
+            select(ApiFetchLog.date_to).where(
+                ApiFetchLog.fetch_type == GROUPED_DATE_FETCH_TYPE,
+                ApiFetchLog.status == "success",
+                ~ApiFetchLog.detail.contains("returned 0 known-ticker bars"),
+            )
+        ).all()
+    )
+    recent_start = max(history_start, target - timedelta(days=45))
+    recent_dates = [
+        requested_date
+        for requested_date in _weekdays(recent_start, target - timedelta(days=1))
+        if requested_date not in successful_dates
+    ]
+    if not missing_target and cursor is None and not recent_dates:
         return ()
 
     if cursor:
@@ -263,18 +279,11 @@ def _run_grouped_stage(
             history_start,
         )
 
-    successful_dates = set(
-        db.scalars(
-            select(ApiFetchLog.date_to).where(
-                ApiFetchLog.fetch_type == GROUPED_DATE_FETCH_TYPE,
-                ApiFetchLog.status == "success",
-                ~ApiFetchLog.detail.contains("returned 0 known-ticker bars"),
-            )
-        ).all()
-    )
     ordered_dates = []
     if missing_target:
         ordered_dates.append(target)
+    # Repair recent holes before resuming older historical backfill.
+    ordered_dates.extend(sorted(set(recent_dates), reverse=True))
     ordered_dates.extend(
         requested_date
         for requested_date in sorted(set(pending), reverse=True)

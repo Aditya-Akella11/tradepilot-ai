@@ -284,7 +284,14 @@ def test_grouped_then_bulk_then_gap_fill_order_and_zero_calls_for_current(
     assert "Gap-fill stage: 1 ticker(s) to attempt" in out
     assert "Gap-fill 1/1: attempting TSLA" in out
     assert "Coverage complete: 4/4 tickers current through 2026-12-14" in out
-    assert [c[0] for c in stage_calls] == ["grouped", "bulk", "gap"]
+    grouped_dates = [c[1] for c in stage_calls if c[0] == "grouped"]
+    assert grouped_dates[0] == date(2026, 12, 14)
+    assert grouped_dates[1:4] == [
+        date(2026, 12, 11),
+        date(2026, 12, 10),
+        date(2026, 12, 9),
+    ]
+    assert [c[0] for c in stage_calls[-2:]] == ["bulk", "gap"]
 
     with nightly_db() as db:
         dates = fetch_daily.latest_stored_dates(db)
@@ -439,7 +446,7 @@ def test_grouped_backfill_is_capped_target_first_and_resumes(
 
     grouped_dates.clear()
     assert fetch_daily.main(["--grouped-date-limit", "2"]) != 0
-    assert grouped_dates == [date(2026, 12, 14), date(2026, 12, 10)]
+    assert grouped_dates == [date(2026, 12, 14), date(2026, 12, 11)]
 
 
 def test_gap_fill_stops_cleanly_when_rate_limited(nightly_db, monkeypatch, capsys):
