@@ -7,6 +7,7 @@ from email.utils import parsedate_to_datetime
 import math
 import random
 import time as time_module
+from zoneinfo import ZoneInfo
 
 import httpx
 
@@ -18,6 +19,7 @@ time = time_module
 BULK_MAX_SYMBOLS_PER_BATCH = 100
 BULK_END_LAG_MINUTES = 16
 BULK_ADJUSTMENT_CONVENTION = "split"
+MARKET_TIMEZONE = ZoneInfo("America/New_York")
 
 DEFAULT_SOURCE_MIN_INTERVALS: dict[str, float] = {
     "bulk": 0.35,
@@ -803,7 +805,7 @@ class HistoricalFallbackMarketDataAdapter:
         bars: list[DailyBarData] = []
         for row in results:
             try:
-                bar_date = datetime.fromtimestamp(row["t"] / 1000, tz=timezone.utc).date()
+                bar_date = datetime.fromtimestamp(row["t"] / 1000, tz=MARKET_TIMEZONE).date()
                 bars.append(DailyBarData(
                     ticker=ticker.upper(), date=bar_date,
                     open=float(row["o"]), high=float(row["h"]),
@@ -852,7 +854,7 @@ class HistoricalFallbackMarketDataAdapter:
                 if not canonical:
                     continue
                 bar_date = (
-                    datetime.fromtimestamp(row["t"] / 1000, tz=timezone.utc).date()
+                    datetime.fromtimestamp(row["t"] / 1000, tz=MARKET_TIMEZONE).date()
                     if row.get("t") is not None
                     else target_date
                 )

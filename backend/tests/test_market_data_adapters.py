@@ -712,8 +712,8 @@ def test_grouped_daily_bars_maps_dotted_tickers_and_filters_unknown(monkeypatch)
         captured["params"] = params
         return {
             "results": [
-                {"T": "BRK.B", "o": 400, "h": 405, "l": 398, "c": 403, "v": 10000},
-                {"T": "AAPL", "o": 200, "h": 202, "l": 199, "c": 201, "v": 50000},
+                {"T": "BRK.B", "o": 400, "h": 405, "l": 398, "c": 403, "v": 10000, "t": 1797382800000},
+                {"T": "AAPL", "o": 200, "h": 202, "l": 199, "c": 201, "v": 50000, "t": 1797382800000},
                 {"T": "UNKNOWN", "o": 10, "h": 11, "l": 9, "c": 10.5, "v": 100},
             ]
         }
@@ -730,6 +730,7 @@ def test_grouped_daily_bars_maps_dotted_tickers_and_filters_unknown(monkeypatch)
     )
     assert captured["params"] == {"adjusted": "true"}
     assert sorted(b.ticker for b in bars) == ["AAPL", "BRK.B"]
+    assert {b.date for b in bars} == {date(2026, 12, 15)}
 
 
 def test_rate_controller_respects_retry_after_and_trips_circuit_breaker(monkeypatch):

@@ -268,6 +268,7 @@ def _run_grouped_stage(
             select(ApiFetchLog.date_to).where(
                 ApiFetchLog.fetch_type == GROUPED_DATE_FETCH_TYPE,
                 ApiFetchLog.status == "success",
+                ~ApiFetchLog.detail.contains("returned 0 known-ticker bars"),
             )
         ).all()
     )
@@ -326,7 +327,7 @@ def _run_grouped_stage(
                 db,
                 requested_date,
                 saved,
-                "success",
+                "success" if valid_bars else "empty",
                 f"Grouped request returned {len(valid_bars)} known-ticker bars.",
             )
             succeeded_dates.append(requested_date)
