@@ -43,6 +43,10 @@ DEFAULT_GROUPED_DATE_LIMIT = 10
 MAX_GROUPED_DATE_LIMIT = 100
 
 
+def _progress(message: str) -> None:
+    print(message, flush=True)
+
+
 def _normalize_ticker(ticker: str) -> str:
     return ticker.strip().upper()
 
@@ -282,9 +286,18 @@ def _run_grouped_stage(
             _write_grouped_cursor(db, backfill_target, None, "complete")
         return ()
 
+    dates_to_process = ordered_dates[:limit]
+    _progress(
+        f"Grouped stage: {len(dates_to_process)} date(s) to process, "
+        f"{stats['deferred']} deferred"
+    )
     succeeded_dates: list[date] = []
-    for index, requested_date in enumerate(ordered_dates[:limit]):
+    for index, requested_date in enumerate(dates_to_process):
         stats["attempted"] += 1
+        _progress(
+            f"Grouped {index + 1}/{len(dates_to_process)}: "
+            f"fetching {requested_date.isoformat()}"
+        )
         try:
             grouped_bars = adapter.fetch_grouped_daily_bars(
                 requested_date, set(tickers)
@@ -317,12 +330,21 @@ def _run_grouped_stage(
                 f"Grouped request returned {len(valid_bars)} known-ticker bars.",
             )
             succeeded_dates.append(requested_date)
+            _progress(
+                f"Grouped {index + 1}/{len(dates_to_process)}: "
+                f"{requested_date.isoformat()} done, {len(valid_bars)} known-ticker bars, "
+                f"{inserted} inserted, {updated} updated"
+            )
         except MarketDataRateLimitError as exc:
             stats["failed"] += 1
             stats["rate_limited"] += 1
             stats["status"] = f"stopped ({_safe_exception_message(exc)})"
             _write_grouped_date_log(
                 db, requested_date, 0, "failure", _safe_exception_message(exc)
+            )
+            _progress(
+                f"Grouped {index + 1}/{len(dates_to_process)}: "
+                f"{requested_date.isoformat()} failed: {_safe_exception_message(exc)}"
             )
             break
         except MarketDataForbiddenError as exc:
@@ -331,6 +353,10 @@ def _run_grouped_stage(
             stats["status"] = f"unavailable ({_safe_exception_message(exc)})"
             _write_grouped_date_log(
                 db, requested_date, 0, "failure", _safe_exception_message(exc)
+            )
+            _progress(
+                f"Grouped {index + 1}/{len(dates_to_process)}: "
+                f"{requested_date.isoformat()} failed: {_safe_exception_message(exc)}"
             )
             break
         except (
@@ -343,6 +369,10 @@ def _run_grouped_stage(
             stats["status"] = f"unavailable ({_safe_exception_message(exc)})"
             _write_grouped_date_log(
                 db, requested_date, 0, "failure", _safe_exception_message(exc)
+            )
+            _progress(
+                f"Grouped {index + 1}/{len(dates_to_process)}: "
+                f"{requested_date.isoformat()} failed: {_safe_exception_message(exc)}"
             )
             break
 
@@ -424,7 +454,9 @@ def main(argv: list[str] | None = None) -> int:
 
     with SessionLocal() as db:
         tickers = known_tickers(db)
-        print(f"Nightly fetch: {len(tickers)} known tickers, target completed day = {target}")
+        _progress(
+            f"Nightly fetch: {len(tickers)} known tickers, target completed day = {target}"
+        )
 
         initial_fetch_log_id = db.scalar(select(func.max(ApiFetchLog.id))) or 0
         initial_latest = latest_stored_dates(db)
@@ -434,6 +466,10 @@ def main(argv: list[str] | None = None) -> int:
         missing_tickers = [
             t for t in tickers if initial_latest.get(t) is None or initial_latest[t] < target
         ]
+        _progress(
+            f"Initial coverage: {len(already_current)}/{len(tickers)} current, "
+            f"{len(missing_tickers)} missing target date"
+        )
 
         # Track per-source metrics for transparent reporting.
         bulk_stats = {
@@ -497,6 +533,10 @@ def main(argv: list[str] | None = None) -> int:
             if latest_after_grouped.get(ticker) is None
             or latest_after_grouped[ticker] < target
         ]
+        _progress(
+            f"After grouped stage: {len(missing_tickers) - len(still_missing)} resolved, "
+            f"{len(still_missing)} still missing target date"
+        )
         if bulk_stats["configured"] and not still_missing:
             bulk_stats["status"] = "not_needed (grouped coverage complete)"
 
@@ -629,10 +669,15 @@ def main(argv: list[str] | None = None) -> int:
                 rotation_universe=tickers,
             )
             last_attempted: str | None = None
+            _progress(f"Gap-fill stage: {len(prioritized)} ticker(s) to attempt")
 
             for idx, ticker in enumerate(prioritized):
                 gap_stats["attempted"] += 1
                 last_attempted = ticker
+                if idx == 0 or (idx + 1) % 10 == 0 or idx + 1 == len(prioritized):
+                    _progress(
+                        f"Gap-fill {idx + 1}/{len(prioritized)}: attempting {ticker}"
+                    )
                 try:
                     _bars, source = _call_gap_fill(
                         db,

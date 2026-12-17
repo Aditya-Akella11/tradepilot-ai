@@ -277,6 +277,12 @@ def test_grouped_then_bulk_then_gap_fill_order_and_zero_calls_for_current(
     assert fetch_daily.main() == 0
     out = capsys.readouterr().out
     assert "3 updated, 1 already_current" in out
+    assert "Initial coverage: 1/4 current, 3 missing target date" in out
+    assert "Grouped stage:" in out
+    assert "Grouped 1/" in out
+    assert "After grouped stage: 1 resolved, 2 still missing target date" in out
+    assert "Gap-fill stage: 1 ticker(s) to attempt" in out
+    assert "Gap-fill 1/1: attempting TSLA" in out
     assert "Coverage complete: 4/4 tickers current through 2026-12-14" in out
     assert [c[0] for c in stage_calls] == ["grouped", "bulk", "gap"]
 
