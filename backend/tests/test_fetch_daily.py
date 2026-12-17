@@ -1,11 +1,12 @@
 from datetime import date
 
 import pytest
-from sqlalchemy import create_engine, delete
+from sqlalchemy import create_engine, delete, select
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm import sessionmaker
 
 from app.database import Base
-from app.models import PriceBarDaily, StockProfile
+from app.models import ApiFetchLog, PriceBarDaily, StockProfile
 from scripts import fetch_daily
 
 
@@ -198,7 +199,7 @@ def test_latest_dates_are_loaded_with_grouped_query_only(nightly_db, monkeypatch
     assert len(calls) == 2
 
 
-def test_bulk_then_grouped_then_gap_fill_order_and_zero_calls_for_current(
+def test_grouped_then_bulk_then_gap_fill_order_and_zero_calls_for_current(
     nightly_db, monkeypatch, capsys
 ):
     with nightly_db() as db:
@@ -250,8 +251,7 @@ def test_bulk_then_grouped_then_gap_fill_order_and_zero_calls_for_current(
 
         def fetch_grouped_daily_bars(self, target_date, known_tickers):
             stage_calls.append(("grouped", target_date, sorted(known_tickers)))
-            assert "AAPL" not in known_tickers
-            assert "MSFT" not in known_tickers
+            assert known_tickers == {"AAPL", "MSFT", "NVDA", "TSLA"}
             return [
                 fetch_daily.DailyBarData(
                     ticker="NVDA",
@@ -278,7 +278,7 @@ def test_bulk_then_grouped_then_gap_fill_order_and_zero_calls_for_current(
     out = capsys.readouterr().out
     assert "3 updated, 1 already_current" in out
     assert "Coverage complete: 4/4 tickers current through 2026-12-14" in out
-    assert [c[0] for c in stage_calls] == ["bulk", "grouped", "gap"]
+    assert [c[0] for c in stage_calls] == ["grouped", "bulk", "gap"]
 
     with nightly_db() as db:
         dates = fetch_daily.latest_stored_dates(db)
@@ -317,6 +317,42 @@ def test_gap_fill_prioritizes_no_bars_and_stalest_first_with_cursor(
     assert order == ["CCC", "BBB", "AAA"]
 
 
+def test_nightly_gap_fill_receives_latest_values_without_chart_history(
+    nightly_db, monkeypatch
+):
+    with nightly_db() as db:
+        add_profile(db, "AAA")
+        add_bar(db, "AAA", date(2026, 12, 11))
+
+    class NoBulkAdapter:
+        is_bulk_configured = False
+
+        def fetch_grouped_daily_bars(self, *_args, **_kwargs):
+            return []
+
+    monkeypatch.setattr(fetch_daily, "get_market_data_adapter", lambda: NoBulkAdapter())
+    received = {}
+
+    def gap_fill(
+        db, ticker, *, adapter=None, latest_known=None, load_chart_bars=True
+    ):
+        received.update(
+            ticker=ticker,
+            adapter=adapter,
+            latest_known=latest_known,
+            load_chart_bars=load_chart_bars,
+        )
+        add_bar(db, ticker, date(2026, 12, 14))
+        return [], "fetched_live_and_saved"
+
+    monkeypatch.setattr(fetch_daily, "ensure_ticker_bars_up_to_today", gap_fill)
+
+    assert fetch_daily.main() == 0
+    assert received["ticker"] == "AAA"
+    assert received["latest_known"] == (date(2026, 12, 11), 100.0)
+    assert received["load_chart_bars"] is False
+
+
 def test_gap_cursor_rotates_when_last_attempt_is_no_longer_pending():
     latest = {
         "AAA": date(2026, 12, 11),
@@ -352,6 +388,52 @@ def test_grouped_fetch_covers_every_missing_completed_weekday():
         date(2026, 12, 11),
         date(2026, 12, 14),
     ]
+
+
+def test_grouped_backfill_is_capped_target_first_and_resumes(
+    nightly_db, monkeypatch, capsys
+):
+    with nightly_db() as db:
+        add_profile(db, "AAA")
+
+    from app.config import get_settings
+
+    monkeypatch.setattr(
+        get_settings(), "history_start_date", date(2026, 12, 1)
+    )
+    grouped_dates = []
+
+    class NoBulkAdapter:
+        is_bulk_configured = False
+
+        def fetch_grouped_daily_bars(self, requested_date, _tickers):
+            grouped_dates.append(requested_date)
+            return []
+
+    monkeypatch.setattr(fetch_daily, "get_market_data_adapter", lambda: NoBulkAdapter())
+    monkeypatch.setattr(
+        fetch_daily,
+        "ensure_ticker_bars_up_to_today",
+        lambda *_args, **_kwargs: ([], "from_database"),
+    )
+
+    assert fetch_daily.main(["--grouped-date-limit", "2"]) != 0
+    assert grouped_dates == [date(2026, 12, 14), date(2026, 12, 11)]
+    output = capsys.readouterr().out
+    assert "deferred=8" in output
+
+    with nightly_db() as db:
+        cursor = db.scalar(
+            select(ApiFetchLog)
+            .where(ApiFetchLog.fetch_type == fetch_daily.GROUPED_CURSOR_FETCH_TYPE)
+            .order_by(ApiFetchLog.id.desc())
+        )
+        assert cursor is not None
+        assert cursor.status == "pending"
+
+    grouped_dates.clear()
+    assert fetch_daily.main(["--grouped-date-limit", "2"]) != 0
+    assert grouped_dates == [date(2026, 12, 14), date(2026, 12, 10)]
 
 
 def test_gap_fill_stops_cleanly_when_rate_limited(nightly_db, monkeypatch, capsys):
@@ -399,3 +481,42 @@ def test_upsert_bars_idempotent_and_updates_revisions(nightly_db):
         assert len(rows) == 1
         assert rows[0].close == 102.5
         assert rows[0].volume == 1500
+
+
+def test_postgres_bulk_upsert_counts_without_preselecting_existing_rows():
+    class Result:
+        def scalars(self):
+            return iter((True, False))
+
+    class FakeDB:
+        bind = type("Bind", (), {"dialect": postgresql.dialect()})()
+
+        def __init__(self):
+            self.statements = []
+
+        def execute(self, statement):
+            self.statements.append(statement)
+            return Result()
+
+        def commit(self):
+            pass
+
+    db = FakeDB()
+    bars = [
+        fetch_daily.DailyBarData(
+            ticker=ticker,
+            date=date(2026, 12, 14),
+            open=100,
+            high=101,
+            low=99,
+            close=100,
+            volume=100,
+        )
+        for ticker in ("AAA", "BBB")
+    ]
+
+    assert fetch_daily.upsert_bars_bulk(db, bars) == (1, 1)
+    assert len(db.statements) == 1
+    assert "RETURNING (xmax = 0)" in str(
+        db.statements[0].compile(dialect=postgresql.dialect())
+    )

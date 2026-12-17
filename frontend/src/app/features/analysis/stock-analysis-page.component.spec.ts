@@ -33,14 +33,14 @@ describe('StockAnalysisPageComponent', () => {
   let component: StockAnalysisPageComponent;
   let fixture: ComponentFixture<StockAnalysisPageComponent>;
   let navigate: jasmine.Spy;
-  let searchStocks: jasmine.Spy;
+  let loadTickerCatalog: jasmine.Spy;
   let loadWatchlist: jasmine.Spy;
   let getStockDetail: jasmine.Spy;
 
   beforeEach(async () => {
     navigate = jasmine.createSpy('navigate');
-    searchStocks = jasmine
-      .createSpy('searchStocks')
+    loadTickerCatalog = jasmine
+      .createSpy('loadTickerCatalog')
       .and.resolveTo([cachedSummary]);
     loadWatchlist = jasmine.createSpy('loadWatchlist').and.resolveTo([]);
     getStockDetail = jasmine
@@ -55,7 +55,7 @@ describe('StockAnalysisPageComponent', () => {
             watchlistError: signal<string | null>(null),
             watchlist: signal([]),
             selectedTicker: signal('AAPL'),
-            searchStocks,
+            loadTickerCatalog,
             loadWatchlist,
             getStockDetail,
           },
@@ -99,7 +99,7 @@ describe('StockAnalysisPageComponent', () => {
   });
 
   it('starts the selected ticker request without waiting for catalog or watchlist', () => {
-    searchStocks.and.returnValue(new Promise<StockSummary[]>(() => {}));
+    loadTickerCatalog.and.returnValue(new Promise<StockSummary[]>(() => {}));
     loadWatchlist.and.returnValue(new Promise<unknown[]>(() => {}));
 
     fixture.detectChanges();

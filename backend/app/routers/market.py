@@ -1,7 +1,8 @@
+import logging
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -14,6 +15,7 @@ from app.schemas import (
     MarketOverviewOut,
     PriceStanceOut,
     ScreenerResponseOut,
+    StockCatalogEntryOut,
     StockDetailOut,
     StockSummaryOut,
     FundamentalsListResponseOut,
@@ -34,9 +36,15 @@ from app.services.market_service import (
 from app.services.indicators import compute_indicators_from_bars, derive_signal_breakdown
 from app.services.price_stance import compute_price_stance
 from app.services.screener_service import get_stock_screener
-from app.services.fundamentals_service import compute_fundamentals
+from app.services.fundamentals_service import (
+    compute_fundamentals,
+    load_fundamentals_context,
+)
+from app.services.read_cache import market_read_cache
+from app.services.market_service import market_read_version
 
 router = APIRouter(prefix="/api/market", tags=["market"])
+logger = logging.getLogger(__name__)
 
 
 def _parse_filter_values(
@@ -257,9 +265,31 @@ def fundamentals_list(
     if technical_signal and technical_signal.upper() not in allowed_signals:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"Invalid technical_signal: {technical_signal}")
 
-    profiles = list(db.scalars(select(StockProfile).order_by(StockProfile.ticker.asc())).all())
+    cache_key = (
+        "fundamentals-list",
+        market_read_version(db),
+        q.strip().casefold(),
+        industry,
+        quality,
+        valuation,
+        (technical_signal or "").upper(),
+        sort,
+        direction,
+        page,
+        page_size,
+    )
+    cached = market_read_cache.get(cache_key)
+    if cached is not None:
+        logger.info("Fundamentals list cache hit loaded 0 profiles and 0 metrics rows")
+        return cached
+
+    context = load_fundamentals_context(db)
+    profiles = context.profiles
     industries = sorted({p.sector for p in profiles if p.sector})
-    items = [compute_fundamentals(db, p.ticker) for p in profiles]
+    items = [
+        compute_fundamentals(db, profile.ticker, context=context)
+        for profile in profiles
+    ]
     needle = q.strip().lower()
     if needle:
         items = [i for i in items if needle in i["ticker"].lower() or needle in i["company"].lower()]
@@ -299,12 +329,13 @@ def fundamentals_list(
         reverse=(direction == "desc"),
     )
     items = non_null + null_items
+    for item in items:
+        item.pop("row", None)
     total = len(items)
     paged = items[(page - 1) * page_size: page * page_size]
     fetched = [i["fetched_at"] for i in items if i["fetched_at"] is not None]
     coverage = sum(i["source"] is not None for i in items)
-    fundamentals_count = sum(i["data_coverage"]["available"] > 0 for i in profiles)
-    return {
+    result = {
         "total": total,
         "page": page,
         "page_size": page_size,
@@ -317,6 +348,8 @@ def fundamentals_list(
         "latest_fetched_at": max(fetched) if fetched else None,
         "items": paged,
     }
+    market_read_cache.set(cache_key, result)
+    return result
 
 
 @router.get("/fundamentals/{ticker}", response_model=FundamentalsDetailOut)
@@ -326,9 +359,15 @@ def fundamentals_detail(
     _: User = Depends(get_current_user),
 ):
     norm = ticker.strip().upper()
-    if db.scalar(select(StockProfile).where(StockProfile.ticker == norm)) is None:
+    cache_key = ("fundamentals-detail", market_read_version(db), norm)
+    cached = market_read_cache.get(cache_key)
+    if cached is not None:
+        logger.info("Fundamentals detail cache hit loaded 0 context rows")
+        return cached
+    context = load_fundamentals_context(db)
+    if norm not in context.profiles_by_ticker:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Ticker not found.")
-    summary = compute_fundamentals(db, norm)
+    summary = compute_fundamentals(db, norm, context=context)
     row = summary.get("row")
     grouped: dict[str, list] = {
         "Growth": [], "Profitability": [], "Cash Generation": [],
@@ -354,7 +393,7 @@ def fundamentals_detail(
                     "value": value,
                     "peer_median": None,
                     "percentile": None,
-                    "comparison_basis": "industry" if len(set(p.sector for p in db.scalars(select(StockProfile)).all() if p.sector == summary["industry"])) >= 10 else "all stored stocks",
+                    "comparison_basis": "industry" if context.industry_counts.get(summary["industry"], 0) >= 10 else "all stored stocks",
                     "meaning": "Stored metric; compare with peers rather than using an intrinsic valuation estimate.",
                 })
         grouped["Red Flags"] = [{
@@ -366,7 +405,7 @@ def fundamentals_detail(
             "meaning": warning,
         } for warning in summary["warnings"]]
     summary.pop("row", None)
-    return {
+    result = {
         "summary": summary,
         "category_breakdown": summary["category_scores"],
         "grouped_metrics": grouped,
@@ -375,6 +414,8 @@ def fundamentals_detail(
         "disclaimer": "Educational use only. This is not financial advice or a personal recommendation.",
         "combined_interpretation": summary["combined_title"],
     }
+    market_read_cache.set(cache_key, result)
+    return result
 
 
 @router.get("/stocks", response_model=list[StockSummaryOut])
@@ -383,16 +424,23 @@ def search_stocks(
     db: Session = Depends(get_db),
     _: User = Depends(get_current_user),
 ):
-    profiles = list(db.scalars(select(StockProfile).order_by(StockProfile.ticker.asc())).all())
-    needle = q.strip().lower()
-    if needle:
-        profiles = [
-            p
-            for p in profiles
-            if needle in p.ticker.lower()
-            or needle in p.name.lower()
-            or needle in p.sector.lower()
-        ]
+    needle = q.strip().casefold()
+    if not needle:
+        return get_market_overview(db).stocks
+
+    profiles = list(
+        db.scalars(
+            select(StockProfile)
+            .where(
+                or_(
+                    func.lower(StockProfile.ticker).contains(needle),
+                    func.lower(StockProfile.name).contains(needle),
+                    func.lower(StockProfile.sector).contains(needle),
+                )
+            )
+            .order_by(StockProfile.ticker.asc())
+        ).all()
+    )
 
     bars_by_ticker = _load_bars_for_tickers(db, (profile.ticker for profile in profiles))
     results: list[StockSummaryOut] = []
@@ -403,6 +451,32 @@ def search_stocks(
         if summary is not None:
             results.append(summary)
     return results
+
+
+@router.get("/tickers", response_model=list[StockCatalogEntryOut])
+def stock_ticker_catalog(
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+):
+    cache_key = ("ticker-catalog", market_read_version(db))
+    cached = market_read_cache.get(cache_key)
+    if cached is not None:
+        logger.info("Ticker catalog cache hit loaded 0 profiles and 0 bar rows")
+        return cached
+    rows = db.execute(
+        select(StockProfile.ticker, StockProfile.name, StockProfile.sector)
+        .order_by(StockProfile.ticker.asc())
+    ).all()
+    result = [
+        {"ticker": ticker, "name": name, "sector": sector}
+        for ticker, name, sector in rows
+    ]
+    logger.info(
+        "Ticker catalog loaded 0 bar rows across %d profiles",
+        len(result),
+    )
+    market_read_cache.set(cache_key, result)
+    return result
 
 
 @router.get("/stocks/{ticker}", response_model=StockDetailOut)

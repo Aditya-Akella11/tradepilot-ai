@@ -73,7 +73,7 @@ def test_missing_then_stalest_priority_and_limit_use_one_metrics_request(
     adapter = FakeAdapter()
     monkeypatch.setattr(refresh_fundamentals, "get_market_data_adapter", lambda: adapter)
 
-    assert refresh_fundamentals.main(["--limit", "2"]) == 1
+    assert refresh_fundamentals.main(["--limit", "2"]) == 0
     assert adapter.calls == ["BBB", "ZZZ"]
     output = capsys.readouterr().out
     assert "refreshed=2" in output
@@ -135,6 +135,38 @@ def test_rate_limit_stops_and_next_run_resumes_from_database_coverage(
 
     adapter = FakeAdapter()
     monkeypatch.setattr(refresh_fundamentals, "get_market_data_adapter", lambda: adapter)
-    assert refresh_fundamentals.main(["--limit", "1"]) == 1
+    assert refresh_fundamentals.main(["--limit", "1"]) == 0
     assert adapter.calls == ["AAA"]
     assert "remaining_missing_or_stale=2" in capsys.readouterr().out
+
+
+def test_scoped_success_uses_selected_ticker_coverage_not_global_coverage(
+    fundamentals_db, monkeypatch, capsys
+):
+    with fundamentals_db() as db:
+        add_profile(db, "AAA")
+        add_profile(db, "BBB")
+        add_fundamentals(db, "AAA", datetime.now(timezone.utc))
+
+    adapter = FakeAdapter()
+    monkeypatch.setattr(refresh_fundamentals, "get_market_data_adapter", lambda: adapter)
+
+    assert refresh_fundamentals.main(["--ticker", "AAA"]) == 0
+    assert adapter.calls == []
+    output = capsys.readouterr().out
+    assert "remaining_missing_or_stale=1" in output
+    assert "global database coverage still has 1 missing or stale row(s)" in output
+
+
+def test_unknown_scoped_ticker_is_reported_as_failure(
+    fundamentals_db, monkeypatch, capsys
+):
+    with fundamentals_db() as db:
+        add_profile(db, "AAA")
+
+    adapter = FakeAdapter()
+    monkeypatch.setattr(refresh_fundamentals, "get_market_data_adapter", lambda: adapter)
+
+    assert refresh_fundamentals.main(["--ticker", "MISSING"]) != 0
+    assert adapter.calls == []
+    assert "unknown ticker=MISSING" in capsys.readouterr().out

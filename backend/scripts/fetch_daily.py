@@ -1,8 +1,8 @@
 """Update known tickers with missing completed daily bars from real providers.
 
 Nightly source order:
-1. Multi-symbol bulk source (batches of up to 100 symbols).
-2. Grouped whole-market daily source for remaining missing trading dates.
+1. Grouped whole-market daily source for missing completed dates.
+2. Optional multi-symbol bulk source for remaining target-date gaps.
 3. Gap-only individual history/fallback/verification requests with prioritization,
    deterministic cursor rotation, pacing, and per-source circuit breakers.
 
@@ -10,8 +10,10 @@ The update is idempotent and never stores incomplete or invented daily bars.
 """
 
 from datetime import date, timedelta
+import argparse
 import inspect
 import re
+import sys
 
 from sqlalchemy import func, select
 
@@ -35,6 +37,10 @@ from app.services.market_service import (
 )
 
 GAP_CURSOR_FETCH_TYPE = "nightly_gap_cursor"
+GROUPED_CURSOR_FETCH_TYPE = "nightly_grouped_cursor"
+GROUPED_DATE_FETCH_TYPE = "nightly_grouped_date"
+DEFAULT_GROUPED_DATE_LIMIT = 10
+MAX_GROUPED_DATE_LIMIT = 100
 
 
 def _normalize_ticker(ticker: str) -> str:
@@ -67,12 +73,29 @@ def latest_stored_dates(db) -> dict[str, date | None]:
     return latest
 
 
-def latest_stored_date(db, ticker: str) -> date | None:
-    return db.scalar(
-        select(func.max(PriceBarDaily.date)).where(
-            func.upper(PriceBarDaily.ticker) == ticker
+def latest_stored_closes(db, tickers: list[str]) -> dict[str, float]:
+    if not tickers:
+        return {}
+    latest_dates = (
+        select(
+            PriceBarDaily.ticker.label("ticker"),
+            func.max(PriceBarDaily.date).label("latest_date"),
         )
+        .where(PriceBarDaily.ticker.in_(tickers))
+        .group_by(PriceBarDaily.ticker)
+        .subquery()
     )
+    rows = db.execute(
+        select(PriceBarDaily.ticker, PriceBarDaily.close).join(
+            latest_dates,
+            (PriceBarDaily.ticker == latest_dates.c.ticker)
+            & (PriceBarDaily.date == latest_dates.c.latest_date),
+        )
+    ).all()
+    return {
+        _normalize_ticker(ticker): float(close)
+        for ticker, close in rows
+    }
 
 
 def _safe_exception_message(exc: Exception) -> str:
@@ -132,6 +155,210 @@ def _write_gap_cursor(db, ticker: str, detail: str) -> None:
     db.commit()
 
 
+def _read_grouped_cursor(db) -> tuple[date, date] | None:
+    row = db.scalar(
+        select(ApiFetchLog)
+        .where(ApiFetchLog.fetch_type == GROUPED_CURSOR_FETCH_TYPE)
+        .order_by(ApiFetchLog.id.desc())
+        .limit(1)
+    )
+    if row is None or row.status != "pending" or row.date_from is None or row.date_to is None:
+        return None
+    return row.date_from, row.date_to
+
+
+def _write_grouped_cursor(
+    db, backfill_target: date, next_date: date | None, status: str
+) -> None:
+    db.add(
+        ApiFetchLog(
+            ticker="__grouped__",
+            fetch_type=GROUPED_CURSOR_FETCH_TYPE,
+            adapter_name="grouped_history",
+            date_from=backfill_target,
+            date_to=next_date,
+            bars_saved=0,
+            status=status,
+            detail=(
+                f"Grouped-date backfill {status}; "
+                f"next date {next_date.isoformat() if next_date else 'none'}"
+            ),
+        )
+    )
+    db.commit()
+
+
+def _write_grouped_date_log(
+    db, requested_date: date, saved: int, status: str, detail: str
+) -> None:
+    db.add(
+        ApiFetchLog(
+            ticker="__grouped__",
+            fetch_type=GROUPED_DATE_FETCH_TYPE,
+            adapter_name="grouped_history",
+            date_from=requested_date,
+            date_to=requested_date,
+            bars_saved=saved,
+            status=status,
+            detail=detail,
+        )
+    )
+    db.commit()
+
+
+def _weekdays(start: date, end: date) -> list[date]:
+    result = []
+    current = start
+    while current <= end:
+        if current.weekday() < 5:
+            result.append(current)
+        current += timedelta(days=1)
+    return result
+
+
+def _run_grouped_stage(
+    db,
+    adapter,
+    tickers: list[str],
+    latest_dates: dict[str, date | None],
+    target: date,
+    history_start: date,
+    limit: int,
+    stats: dict,
+) -> tuple[date, ...]:
+    cursor = _read_grouped_cursor(db)
+    can_grouped = hasattr(adapter, "fetch_grouped_daily_bars") and (
+        getattr(adapter, "_history_fallback", object()) is not None
+    )
+    if not can_grouped:
+        if tickers and any(
+            latest_dates.get(ticker) is None or latest_dates[ticker] < target
+            for ticker in tickers
+        ):
+            stats["status"] = "unavailable (not configured)"
+        stats["deferred"] = 1 if cursor else 0
+        return ()
+    if not tickers:
+        return ()
+
+    missing_target = any(
+        latest_dates.get(ticker) is None or latest_dates[ticker] < target
+        for ticker in tickers
+    )
+    if not missing_target and cursor is None:
+        return ()
+
+    if cursor:
+        backfill_target, next_date = cursor
+        pending = _weekdays(history_start, next_date)
+    else:
+        backfill_target = target
+        pending = _missing_weekdays(
+            [latest_dates.get(ticker) for ticker in tickers],
+            target,
+            history_start,
+        )
+
+    successful_dates = set(
+        db.scalars(
+            select(ApiFetchLog.date_to).where(
+                ApiFetchLog.fetch_type == GROUPED_DATE_FETCH_TYPE,
+                ApiFetchLog.status == "success",
+            )
+        ).all()
+    )
+    ordered_dates = []
+    if missing_target:
+        ordered_dates.append(target)
+    ordered_dates.extend(
+        requested_date
+        for requested_date in sorted(set(pending), reverse=True)
+        if requested_date != target and requested_date not in successful_dates
+    )
+    ordered_dates = list(dict.fromkeys(ordered_dates))
+    stats["deferred"] = max(0, len(ordered_dates) - limit)
+    if not ordered_dates:
+        if cursor:
+            _write_grouped_cursor(db, backfill_target, None, "complete")
+        return ()
+
+    succeeded_dates: list[date] = []
+    for index, requested_date in enumerate(ordered_dates[:limit]):
+        stats["attempted"] += 1
+        try:
+            grouped_bars = adapter.fetch_grouped_daily_bars(
+                requested_date, set(tickers)
+            )
+            known = set(tickers)
+            valid_bars = [
+                bar
+                for bar in grouped_bars
+                if bar.ticker.strip().upper() in known
+                and bar.date == requested_date
+                and bar.date <= target
+            ]
+            inserted, updated = upsert_bars_bulk(db, valid_bars)
+            saved = inserted + updated
+            stats["inserted"] += inserted
+            stats["updated"] += updated
+            if not valid_bars:
+                stats["empty"] += 1
+            stats["succeeded"] += 1
+            stats["status"] = (
+                "empty responses"
+                if stats["empty"] == stats["succeeded"]
+                else "ok"
+            )
+            _write_grouped_date_log(
+                db,
+                requested_date,
+                saved,
+                "success",
+                f"Grouped request returned {len(valid_bars)} known-ticker bars.",
+            )
+            succeeded_dates.append(requested_date)
+        except MarketDataRateLimitError as exc:
+            stats["failed"] += 1
+            stats["rate_limited"] += 1
+            stats["status"] = f"stopped ({_safe_exception_message(exc)})"
+            _write_grouped_date_log(
+                db, requested_date, 0, "failure", _safe_exception_message(exc)
+            )
+            break
+        except MarketDataForbiddenError as exc:
+            stats["failed"] += 1
+            stats["source_unavailable"] += 1
+            stats["status"] = f"unavailable ({_safe_exception_message(exc)})"
+            _write_grouped_date_log(
+                db, requested_date, 0, "failure", _safe_exception_message(exc)
+            )
+            break
+        except (
+            MarketDataRequestError,
+            MarketDataConfigurationError,
+            MarketDataSourcesUnavailableError,
+        ) as exc:
+            stats["failed"] += 1
+            stats["source_unavailable"] += 1
+            stats["status"] = f"unavailable ({_safe_exception_message(exc)})"
+            _write_grouped_date_log(
+                db, requested_date, 0, "failure", _safe_exception_message(exc)
+            )
+            break
+
+    remaining = ordered_dates[len(succeeded_dates) :]
+    historical_remaining = [item for item in remaining if item != target]
+    if historical_remaining:
+        _write_grouped_cursor(
+            db, backfill_target, historical_remaining[0], "pending"
+        )
+    elif remaining and remaining[0] == target:
+        _write_grouped_cursor(db, backfill_target, target, "pending")
+    elif cursor or ordered_dates:
+        _write_grouped_cursor(db, backfill_target, None, "complete")
+    return tuple(succeeded_dates)
+
+
 def _prioritize_gap_tickers(
     tickers: list[str],
     latest: dict[str, date | None],
@@ -159,14 +386,38 @@ def _prioritize_gap_tickers(
     return no_bars + stale_with_dates
 
 
-def _call_gap_fill(db, ticker: str, adapter) -> tuple[list, str]:
-    sig = inspect.signature(ensure_ticker_bars_up_to_today)
-    if "adapter" in sig.parameters:
-        return ensure_ticker_bars_up_to_today(db, ticker, adapter=adapter)
-    return ensure_ticker_bars_up_to_today(db, ticker)
+def _call_gap_fill(
+    db,
+    ticker: str,
+    adapter,
+    latest_known: tuple[date | None, float | None],
+) -> tuple[list, str]:
+    fetch = ensure_ticker_bars_up_to_today
+    parameters = inspect.signature(fetch).parameters
+    kwargs = {}
+    if "adapter" in parameters:
+        kwargs["adapter"] = adapter
+    if "latest_known" in parameters:
+        kwargs["latest_known"] = latest_known
+    if "load_chart_bars" in parameters:
+        kwargs["load_chart_bars"] = False
+    return fetch(db, ticker, **kwargs)
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--grouped-date-limit",
+        type=int,
+        default=DEFAULT_GROUPED_DATE_LIMIT,
+        help="Maximum grouped dates to request this run (1-100).",
+    )
+    args = parser.parse_args(argv if argv is not None else [])
+    if not 1 <= args.grouped_date_limit <= MAX_GROUPED_DATE_LIMIT:
+        parser.error(
+            f"--grouped-date-limit must be between 1 and {MAX_GROUPED_DATE_LIMIT}"
+        )
+
     target = effective_target_date()
     settings = get_settings()
     adapter = get_market_data_adapter()
@@ -195,9 +446,13 @@ def main() -> int:
             "failed": 0,
             "invalid_symbols": set(),
             "status": (
-                "not_configured (falling through)"
-                if not getattr(adapter, "is_bulk_configured", False)
-                else "pending"
+                "pending"
+                if getattr(adapter, "is_bulk_configured", False) and missing_tickers
+                else (
+                    "not_needed"
+                    if getattr(adapter, "is_bulk_configured", False)
+                    else "not_configured (falling through)"
+                )
             ),
         }
         grouped_stats = {
@@ -207,6 +462,9 @@ def main() -> int:
             "empty": 0,
             "inserted": 0,
             "updated": 0,
+            "deferred": 0,
+            "rate_limited": 0,
+            "source_unavailable": 0,
             "status": "skipped",
         }
         gap_stats = {
@@ -216,21 +474,47 @@ def main() -> int:
             "circuit_breaker_stopped": False,
         }
 
-        # Stage 1: Multi-symbol bulk source
-        if missing_tickers and bulk_stats["configured"]:
+        # Stage 1: Grouped whole-market history, capped and resumed by date.
+        grouped_adapter = adapter
+        _run_grouped_stage(
+            db,
+            grouped_adapter,
+            tickers,
+            initial_latest,
+            target,
+            settings.history_start_date,
+            args.grouped_date_limit,
+            grouped_stats,
+        )
+        latest_after_grouped = (
+            latest_stored_dates(db)
+            if grouped_stats["inserted"] + grouped_stats["updated"] > 0
+            else initial_latest
+        )
+        still_missing = [
+            ticker
+            for ticker in missing_tickers
+            if latest_after_grouped.get(ticker) is None
+            or latest_after_grouped[ticker] < target
+        ]
+        if bulk_stats["configured"] and not still_missing:
+            bulk_stats["status"] = "not_needed (grouped coverage complete)"
+
+        # Stage 2: Optional multi-symbol bulk history for remaining target gaps.
+        if still_missing and bulk_stats["configured"]:
             recent_missing = [
                 t
-                for t in missing_tickers
-                if initial_latest.get(t) is not None
-                and (target - initial_latest[t]).days <= 30  # type: ignore[operator]
+                for t in still_missing
+                if latest_after_grouped.get(t) is not None
+                and (target - latest_after_grouped[t]).days <= 30  # type: ignore[operator]
             ]
             backfill_missing = [
-                t for t in missing_tickers if t not in set(recent_missing)
+                t for t in still_missing if t not in set(recent_missing)
             ]
             ranges: list[tuple[list[str], date]] = []
             if recent_missing:
                 recent_start = min(
-                    initial_latest[t] + timedelta(days=1)  # type: ignore[operator]
+                    latest_after_grouped[t] + timedelta(days=1)  # type: ignore[operator]
                     for t in recent_missing
                 )
                 ranges.append((recent_missing, recent_start))
@@ -306,66 +590,16 @@ def main() -> int:
                     bulk_stats["invalid_symbols"].update(partial.failed_symbols)
                 bulk_stats["status"] = f"unavailable ({_safe_exception_message(exc)})"
 
-        # Recompute latest dates via grouped SQL only if bulk saved bars
+        # Recompute latest dates via grouped SQL only if bulk saved bars.
         latest_after_bulk = (
             latest_stored_dates(db)
             if bulk_stats["inserted"] + bulk_stats["updated"] > 0
-            else initial_latest
-        )
-        still_missing = [
-            t for t in missing_tickers if latest_after_bulk.get(t) is None or latest_after_bulk[t] < target
-        ]
-
-        # Stage 2: Grouped whole-market daily source
-        can_grouped = hasattr(adapter, "fetch_grouped_daily_bars") and (
-            getattr(adapter, "_history_fallback", object()) is not None
-        )
-        if still_missing and can_grouped:
-            missing_set = set(still_missing)
-            grouped_dates = _missing_weekdays(
-                [latest_after_bulk.get(t) for t in still_missing],
-                target,
-                settings.history_start_date,
-            )
-            for gdate in grouped_dates:
-                grouped_stats["attempted"] += 1
-                try:
-                    grouped_bars = adapter.fetch_grouped_daily_bars(gdate, missing_set)
-                    valid_bars = [
-                        b
-                        for b in grouped_bars
-                        if b.ticker.strip().upper() in missing_set and b.date == gdate
-                    ]
-                    ins, upd = upsert_bars_bulk(db, valid_bars)
-                    grouped_stats["inserted"] += ins
-                    grouped_stats["updated"] += upd
-                    if not valid_bars:
-                        grouped_stats["empty"] += 1
-                    grouped_stats["succeeded"] += 1
-                    grouped_stats["status"] = (
-                        "empty responses"
-                        if grouped_stats["empty"] == grouped_stats["succeeded"]
-                        else "ok"
-                    )
-                except (MarketDataForbiddenError, MarketDataRateLimitError) as exc:
-                    grouped_stats["failed"] += 1
-                    grouped_stats["status"] = f"stopped ({_safe_exception_message(exc)})"
-                    break
-                except (MarketDataRequestError, MarketDataConfigurationError) as exc:
-                    grouped_stats["failed"] += 1
-                    grouped_stats["status"] = f"unavailable ({_safe_exception_message(exc)})"
-                    break
-
-        # Recompute latest dates via grouped SQL only if grouped saved bars
-        latest_after_grouped = (
-            latest_stored_dates(db)
-            if grouped_stats["inserted"] + grouped_stats["updated"] > 0
-            else latest_after_bulk
+            else latest_after_grouped
         )
         gap_tickers = [
             t
             for t in missing_tickers
-            if latest_after_grouped.get(t) is None or latest_after_grouped[t] < target
+            if latest_after_bulk.get(t) is None or latest_after_bulk[t] < target
         ]
 
         # Stage 3: Gap-only individual requests (prioritized + cursor-rotated)
@@ -386,10 +620,11 @@ def main() -> int:
                 outcomes["updated"].append(t)
 
         if gap_tickers:
+            latest_closes = latest_stored_closes(db, gap_tickers)
             last_cursor = _read_gap_cursor(db)
             prioritized = _prioritize_gap_tickers(
                 gap_tickers,
-                latest_after_grouped,
+                latest_after_bulk,
                 last_cursor,
                 rotation_universe=tickers,
             )
@@ -399,7 +634,12 @@ def main() -> int:
                 gap_stats["attempted"] += 1
                 last_attempted = ticker
                 try:
-                    _bars, source = _call_gap_fill(db, ticker, adapter)
+                    _bars, source = _call_gap_fill(
+                        db,
+                        ticker,
+                        adapter,
+                        (latest_after_bulk.get(ticker), latest_closes.get(ticker)),
+                    )
                     attempted_sources[ticker] = source
                 except MarketDataRateLimitError as exc:
                     db.rollback()
@@ -477,8 +717,10 @@ def main() -> int:
             f"invalid_symbols={len(bulk_stats['invalid_symbols'])}], "
             f"grouped[attempted={grouped_stats['attempted']}, succeeded={grouped_stats['succeeded']}, "
             f"failed={grouped_stats['failed']}, empty={grouped_stats['empty']}, "
+            f"rate_limited={grouped_stats['rate_limited']}, "
+            f"source_unavailable={grouped_stats['source_unavailable']}, "
             f"inserted={grouped_stats['inserted']}, updated={grouped_stats['updated']}, "
-            f"status={grouped_stats['status']}], "
+            f"deferred={grouped_stats.get('deferred', 0)}, status={grouped_stats['status']}], "
             f"gap_fill[attempted={gap_stats['attempted']}, rate_limited={gap_stats['rate_limited']}, "
             f"source_unavailable={gap_stats['source_unavailable']}, "
             f"bars_changed_by_source={gap_changes_text}, "
@@ -528,4 +770,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(sys.argv[1:]))

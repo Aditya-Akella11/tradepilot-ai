@@ -1,5 +1,6 @@
 from datetime import date
-from math import floor
+from dataclasses import dataclass
+import logging
 from typing import Iterable
 
 from sqlalchemy import func, select
@@ -12,6 +13,7 @@ from app.models import (
     StockProfile,
 )
 
+logger = logging.getLogger(__name__)
 
 QUALITY_LABELS = ((70, "Strong"), (45, "Fair"), (0, "Weak"))
 VALUATION_LABELS = ((70, "Attractive vs peers"), (45, "Fair vs peers"), (0, "Expensive vs peers"))
@@ -43,74 +45,129 @@ def _financial_company(industry: str) -> bool:
     ))
 
 
-def _latest_close(db: Session, ticker: str) -> tuple[float | None, date | None]:
-    row = db.execute(
-        select(PriceBarDaily.close, PriceBarDaily.date)
-        .where(PriceBarDaily.ticker == ticker)
-        .order_by(PriceBarDaily.date.desc())
-        .limit(1)
-    ).first()
-    return (float(row[0]), row[1]) if row else (None, None)
-
-
 def _latest_signals(db: Session) -> dict[str, tuple[str, date]]:
-    result: dict[str, tuple[str, date]] = {}
+    latest = (
+        select(
+            SignalSnapshot.ticker.label("ticker"),
+            SignalSnapshot.signal.label("signal"),
+            SignalSnapshot.bar_date.label("bar_date"),
+            func.row_number().over(
+                partition_by=SignalSnapshot.ticker,
+                order_by=SignalSnapshot.bar_date.desc(),
+            ).label("position"),
+        ).subquery()
+    )
     rows = db.execute(
-        select(SignalSnapshot.ticker, SignalSnapshot.signal, SignalSnapshot.bar_date)
-        .order_by(SignalSnapshot.ticker.asc(), SignalSnapshot.bar_date.desc())
+        select(latest.c.ticker, latest.c.signal, latest.c.bar_date).where(
+            latest.c.position == 1
+        )
     ).all()
-    for ticker, signal, bar_date in rows:
-        if ticker not in result:
-            result[ticker] = (signal, bar_date)
-    return result
+    return {
+        ticker: (signal, bar_date)
+        for ticker, signal, bar_date in rows
+    }
+
+
+@dataclass
+class FundamentalsContext:
+    profiles: list[StockProfile]
+    profiles_by_ticker: dict[str, StockProfile]
+    fundamentals_by_ticker: dict[str, StockFundamentals]
+    latest_closes: dict[str, tuple[float | None, date | None]]
+    latest_signals: dict[str, tuple[str, date]]
+    industry_counts: dict[str, int]
+    all_peer_values: dict[str, list[float]]
+    industry_peer_values: dict[tuple[str, str], list[float]]
+
+
+def load_fundamentals_context(db: Session) -> FundamentalsContext:
+    profiles = list(
+        db.scalars(select(StockProfile).order_by(StockProfile.ticker.asc())).all()
+    )
+    profiles_by_ticker = {profile.ticker: profile for profile in profiles}
+    fundamentals_by_ticker = {
+        row.ticker: row
+        for row in db.scalars(select(StockFundamentals)).all()
+    }
+    latest_bars = (
+        select(
+            PriceBarDaily.ticker.label("ticker"),
+            PriceBarDaily.close.label("close"),
+            PriceBarDaily.date.label("date"),
+            func.row_number().over(
+                partition_by=PriceBarDaily.ticker,
+                order_by=PriceBarDaily.date.desc(),
+            ).label("position"),
+        ).subquery()
+    )
+    latest_closes = {
+        ticker: (float(close), bar_date)
+        for ticker, close, bar_date in db.execute(
+            select(latest_bars.c.ticker, latest_bars.c.close, latest_bars.c.date)
+            .where(latest_bars.c.position == 1)
+        ).all()
+    }
+    latest_signals = _latest_signals(db)
+    industry_counts: dict[str, int] = {}
+    for profile in profiles:
+        if profile.sector:
+            industry_counts[profile.sector] = industry_counts.get(profile.sector, 0) + 1
+
+    all_peer_values: dict[str, list[float]] = {}
+    industry_peer_values: dict[tuple[str, str], list[float]] = {}
+    metric_fields = [
+        column.name
+        for column in StockFundamentals.__table__.columns
+        if column.name not in {"id", "ticker", "source", "fetched_at"}
+    ]
+    for ticker, row in fundamentals_by_ticker.items():
+        profile = profiles_by_ticker.get(ticker)
+        close = latest_closes.get(ticker, (None, None))[0]
+        industry = (profile.sector or "").strip().lower() if profile else ""
+        for field_name in metric_fields:
+            value = (
+                _safe_div(row.free_cash_flow_per_share, close)
+                if field_name == "free_cash_flow_per_share"
+                else getattr(row, field_name, None)
+            )
+            if value is None:
+                continue
+            all_peer_values.setdefault(field_name, []).append(value)
+            if industry:
+                industry_peer_values.setdefault(
+                    (industry, field_name), []
+                ).append(value)
+
+    logger.info(
+        "Fundamentals context loaded %d profiles, %d metrics rows, %d latest closes, and %d latest signals",
+        len(profiles),
+        len(fundamentals_by_ticker),
+        len(latest_closes),
+        len(latest_signals),
+    )
+    return FundamentalsContext(
+        profiles=profiles,
+        profiles_by_ticker=profiles_by_ticker,
+        fundamentals_by_ticker=fundamentals_by_ticker,
+        latest_closes=latest_closes,
+        latest_signals=latest_signals,
+        industry_counts=industry_counts,
+        all_peer_values=all_peer_values,
+        industry_peer_values=industry_peer_values,
+    )
 
 
 def _comparison_values(
-    db: Session,
-    profiles: list[StockProfile],
-    fundamentals: dict[str, StockFundamentals],
+    context: FundamentalsContext,
     industry: str,
     field_name: str,
 ) -> tuple[list[float], str]:
-    if field_name == "free_cash_flow_per_share":
-        industry_tickers = [
-            p.ticker for p in profiles
-            if (p.sector or "").strip().lower() == industry.strip().lower()
-        ]
-        industry_values = []
-        for ticker in industry_tickers:
-            row = fundamentals.get(ticker)
-            if row is None:
-                continue
-            close, _date = _latest_close(db, ticker)
-            yield_value = _safe_div(row.free_cash_flow_per_share, close)
-            if yield_value is not None:
-                industry_values.append(yield_value)
-        if len(industry_values) >= 10:
-            return industry_values, "industry"
-        all_values = []
-        for ticker, row in fundamentals.items():
-            close, _date = _latest_close(db, ticker)
-            yield_value = _safe_div(row.free_cash_flow_per_share, close)
-            if yield_value is not None:
-                all_values.append(yield_value)
-        return all_values, "all stored stocks"
-    industry_tickers = [
-        p.ticker for p in profiles
-        if (p.sector or "").strip().lower() == industry.strip().lower()
-    ]
-    industry_values = [
-        value for ticker in industry_tickers
-        if (row := fundamentals.get(ticker)) is not None
-        and (value := getattr(row, field_name, None)) is not None
-    ]
+    industry_values = context.industry_peer_values.get(
+        (industry.strip().lower(), field_name), []
+    )
     if len(industry_values) >= 10:
         return industry_values, "industry"
-    all_values = [
-        value for row in fundamentals.values()
-        if (value := getattr(row, field_name, None)) is not None
-    ]
-    return all_values, "all stored stocks"
+    return context.all_peer_values.get(field_name, []), "all stored stocks"
 
 
 def _safe_div(value: float | None, close: float | None) -> float | None:
@@ -119,14 +176,19 @@ def _safe_div(value: float | None, close: float | None) -> float | None:
     return value / close * 100.0
 
 
-def compute_fundamentals(db: Session, ticker: str) -> dict:
-    profile = db.scalar(select(StockProfile).where(StockProfile.ticker == ticker))
+def compute_fundamentals(
+    db: Session,
+    ticker: str,
+    *,
+    context: FundamentalsContext | None = None,
+) -> dict:
+    context = context or load_fundamentals_context(db)
+    profile = context.profiles_by_ticker.get(ticker)
     if profile is None:
         return {}
-    row = db.scalar(select(StockFundamentals).where(StockFundamentals.ticker == ticker))
-    close, close_date = _latest_close(db, ticker)
-    signals = _latest_signals(db)
-    technical = signals.get(ticker)
+    row = context.fundamentals_by_ticker.get(ticker)
+    close, close_date = context.latest_closes.get(ticker, (None, None))
+    technical = context.latest_signals.get(ticker)
 
     if row is None:
         return {
@@ -158,17 +220,11 @@ def compute_fundamentals(db: Session, ticker: str) -> dict:
         row.free_cash_flow_yield = fcf_yield
     cash_conversion = row.cash_conversion
 
-    profiles = list(db.scalars(select(StockProfile)).all())
-    fundamentals = {
-        r.ticker: r
-        for r in db.scalars(select(StockFundamentals)).all()
-    }
-
     def metric_percentile(field_name: str, value: float | None, invert: bool = False):
         if value is None:
             return None, None
         peers, basis = _comparison_values(
-            db, profiles, fundamentals, profile.sector or "Unknown", field_name
+            context, profile.sector or "Unknown", field_name
         )
         return percentile_rank(value, peers, invert=invert), basis
 

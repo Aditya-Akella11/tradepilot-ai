@@ -5,7 +5,7 @@ from datetime import date, datetime, time, timedelta
 from typing import Iterable, NamedTuple, Sequence
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, or_, select, tuple_
+from sqlalchemy import func, literal_column, or_, select, tuple_
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
@@ -39,6 +39,7 @@ from app.schemas import (
 )
 from app.services.cache import quote_cache
 from app.services.fundamentals_service import compute_fundamentals
+from app.services.read_cache import market_read_cache
 from app.services.indicators import (
     compute_indicators_from_bars,
     derive_ai_summary,
@@ -51,6 +52,28 @@ from app.services.indicators import (
 
 logger = logging.getLogger(__name__)
 SUMMARY_BAR_LIMIT = 260
+
+
+def market_read_version(db: Session) -> tuple:
+    version_values = db.execute(
+        select(
+            select(func.max(StockProfile.id)).scalar_subquery(),
+            select(func.max(PriceBarDaily.id)).scalar_subquery(),
+            select(func.max(PriceBarDaily.date)).scalar_subquery(),
+            select(func.max(StockFundamentals.id)).scalar_subquery(),
+            select(func.max(StockFundamentals.fetched_at)).scalar_subquery(),
+            select(func.max(SignalSnapshot.id)).scalar_subquery(),
+            select(func.max(SignalSnapshot.bar_date)).scalar_subquery(),
+            select(func.max(ApiFetchLog.id)).scalar_subquery(),
+        )
+    ).one()
+    settings = get_settings()
+    return (
+        effective_target_date(),
+        settings.reference_today,
+        settings.historical_cutoff_date,
+        *version_values,
+    )
 
 
 class PriceBarRow(NamedTuple):
@@ -136,6 +159,16 @@ def _load_chart_bars(db: Session, ticker: str) -> list[PriceBarRow]:
     return [_bar_from_row(row) for row in rows]
 
 
+def _load_latest_bar(db: Session, ticker: str) -> tuple[date, float] | None:
+    row = db.execute(
+        select(PriceBarDaily.date, PriceBarDaily.close)
+        .where(PriceBarDaily.ticker == ticker)
+        .order_by(PriceBarDaily.date.desc())
+        .limit(1)
+    ).first()
+    return (row.date, float(row.close)) if row else None
+
+
 TICKER_PATTERN = re.compile(r"^[A-Z]{1,5}(\.[A-Z])?$")
 MARKET_CLOSE_HOUR_ET = 16  # nightly-final: a day counts as completed after 18:00 ET
 
@@ -193,37 +226,39 @@ def upsert_bars_bulk(db: Session, bars: list[DailyBarData]) -> tuple[int, int]:
     chunk_size = 1000 if dialect_name == "postgresql" else 100
     for idx in range(0, len(unique_bars), chunk_size):
         chunk = unique_bars[idx : idx + chunk_size]
-        keys = [(b.ticker, b.date) for b in chunk]
-        existing_rows = db.execute(
-            select(
-                PriceBarDaily.ticker,
-                PriceBarDaily.date,
-                PriceBarDaily.open,
-                PriceBarDaily.high,
-                PriceBarDaily.low,
-                PriceBarDaily.close,
-                PriceBarDaily.volume,
-            ).where(tuple_(PriceBarDaily.ticker, PriceBarDaily.date).in_(keys))
-        ).all()
-        existing = {
-            (row.ticker, row.date): row
-            for row in existing_rows
-        }
-        for bar in chunk:
-            row = existing.get((bar.ticker, bar.date))
-            if row is None:
-                inserted += 1
-            elif any(
-                current != incoming
-                for current, incoming in (
-                    (row.open, bar.open),
-                    (row.high, bar.high),
-                    (row.low, bar.low),
-                    (row.close, bar.close),
-                    (row.volume, bar.volume),
-                )
-            ):
-                updated += 1
+        existing = {}
+        if dialect_name != "postgresql":
+            keys = [(b.ticker, b.date) for b in chunk]
+            existing_rows = db.execute(
+                select(
+                    PriceBarDaily.ticker,
+                    PriceBarDaily.date,
+                    PriceBarDaily.open,
+                    PriceBarDaily.high,
+                    PriceBarDaily.low,
+                    PriceBarDaily.close,
+                    PriceBarDaily.volume,
+                ).where(tuple_(PriceBarDaily.ticker, PriceBarDaily.date).in_(keys))
+            ).all()
+            existing = {
+                (row.ticker, row.date): row
+                for row in existing_rows
+            }
+            for bar in chunk:
+                row = existing.get((bar.ticker, bar.date))
+                if row is None:
+                    inserted += 1
+                elif any(
+                    current != incoming
+                    for current, incoming in (
+                        (row.open, bar.open),
+                        (row.high, bar.high),
+                        (row.low, bar.low),
+                        (row.close, bar.close),
+                        (row.volume, bar.volume),
+                    )
+                ):
+                    updated += 1
 
         rows = [
             {
@@ -278,7 +313,17 @@ def upsert_bars_bulk(db: Session, bars: list[DailyBarData]) -> tuple[int, int]:
                 PriceBarDaily.volume != stmt.excluded.volume,
             ),
         )
-        db.execute(stmt)
+        if dialect_name == "postgresql":
+            inserted_flags = db.execute(
+                stmt.returning(literal_column("(xmax = 0)"))
+            ).scalars()
+            for was_inserted in inserted_flags:
+                if was_inserted:
+                    inserted += 1
+                else:
+                    updated += 1
+        else:
+            db.execute(stmt)
     db.commit()
     return inserted, updated
 
@@ -298,6 +343,8 @@ def ensure_ticker_bars_up_to_today(
     ticker: str,
     *,
     adapter=None,
+    latest_known: tuple[date | None, float | None] | None = None,
+    load_chart_bars: bool = True,
 ) -> tuple[list[PriceBarRow], DataSourceBadge]:
     """Database-first gap-fill (the on-search safety net).
 
@@ -313,8 +360,17 @@ def ensure_ticker_bars_up_to_today(
     norm_ticker = ticker.strip().upper()
     target = effective_target_date()
 
-    bars = _load_chart_bars(db, norm_ticker)
-    latest_db_date = bars[-1].date if bars else None
+    bars = _load_chart_bars(db, norm_ticker) if load_chart_bars else []
+    if latest_known is not None and not load_chart_bars:
+        latest_db_date, last_known_close = latest_known
+    elif load_chart_bars:
+        latest_db_date = bars[-1].date if bars else None
+        last_known_close = float(bars[-1].close) if bars else None
+    else:
+        latest_bar = _load_latest_bar(db, norm_ticker)
+        latest_db_date, last_known_close = (
+            latest_bar if latest_bar is not None else (None, None)
+        )
     if latest_db_date is not None and latest_db_date >= target:
         return bars, "from_database"
 
@@ -326,7 +382,6 @@ def ensure_ticker_bars_up_to_today(
     if fetch_start > target:
         return bars, "from_database"
 
-    last_known_close = float(bars[-1].close) if bars else None
     adapter = adapter or get_market_data_adapter()
     try:
         fetched_bars = adapter.fetch_daily_bars(
@@ -374,7 +429,8 @@ def ensure_ticker_bars_up_to_today(
                 "volume": latest_fetched.volume,
             },
         )
-        bars = _load_chart_bars(db, norm_ticker)
+        if load_chart_bars:
+            bars = _load_chart_bars(db, norm_ticker)
         return bars, "fetched_live_and_saved"
 
     return bars, "from_database"
@@ -743,6 +799,17 @@ def _index_from_bars(
 
 
 def get_market_overview(db: Session) -> MarketOverviewOut:
+    key = ("market-overview", market_read_version(db))
+    cached = market_read_cache.get(key)
+    if cached is not None:
+        logger.info("Market overview cache hit loaded 0 bar rows")
+        return cached
+    result = _build_market_overview(db)
+    market_read_cache.set(key, result)
+    return result
+
+
+def _build_market_overview(db: Session) -> MarketOverviewOut:
     settings = get_settings()
 
     profiles = list(db.scalars(select(StockProfile).order_by(StockProfile.ticker.asc())).all())

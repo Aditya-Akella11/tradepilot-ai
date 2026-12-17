@@ -33,6 +33,19 @@ describe('MarketService request caching', () => {
     expect(secondResult).toEqual(firstResult);
   });
 
+  it('loads the lightweight ticker catalog without requesting stock summaries', async () => {
+    const firstRequest = service.loadTickerCatalog();
+    httpTesting.expectOne('/api/market/tickers').flush([
+      { ticker: 'AAPL', name: 'Apple Inc.', sector: 'Technology' },
+    ]);
+
+    const firstResult = await firstRequest;
+    const secondResult = await service.loadTickerCatalog();
+
+    httpTesting.expectNone('/api/market/tickers');
+    expect(secondResult).toEqual(firstResult);
+  });
+
   it('reuses in-flight and completed ticker detail requests', async () => {
     const firstRequest = service.getStockDetail('aapl');
     const secondRequest = service.getStockDetail('AAPL');

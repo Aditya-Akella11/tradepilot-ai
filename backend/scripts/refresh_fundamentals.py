@@ -133,10 +133,26 @@ def main(argv: list[str] | None = None) -> int:
 
     with SessionLocal() as db:
         before = _coverage(db, cutoff)
+        ticker_exists = (
+            db.scalar(
+                select(StockProfile.ticker).where(
+                    StockProfile.ticker == ticker_filter
+                )
+            )
+            is not None
+            if ticker_filter
+            else True
+        )
+        if ticker_filter and not ticker_exists:
+            print(f"unknown ticker={ticker_filter}")
         scoped_coverage = (
             _coverage(db, cutoff, ticker_filter) if ticker_filter else before
         )
-        eligible = _priority_query(ticker_filter, args.force, cutoff)
+        eligible = (
+            _priority_query(ticker_filter, args.force, cutoff)
+            if ticker_exists
+            else select(StockProfile.ticker).where(False)
+        )
         if args.limit is not None:
             eligible = eligible.limit(max(0, args.limit))
         tickers = list(db.scalars(eligible).all())
@@ -177,6 +193,9 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"{ticker}: failed - {detail}")
 
         after = _coverage(db, cutoff)
+        scoped_after = (
+            _coverage(db, cutoff, ticker_filter) if ticker_filter else None
+        )
         remaining = after["missing"] + after["stale"]
         print(
             "Fundamentals coverage before: "
@@ -201,7 +220,19 @@ def main(argv: list[str] | None = None) -> int:
         if stopped:
             print("Stopped cleanly after a clear rate-limit response; rerun later to resume.")
             return 2
-        return 1 if failed or missing_metrics or remaining else 0
+        if (ticker_filter or args.limit is not None) and remaining:
+            print(
+                "Scoped run completed; global database coverage still has "
+                f"{remaining} missing or stale row(s). Rerun to continue."
+            )
+        if not ticker_exists or failed or missing_metrics:
+            return 1
+        if ticker_filter:
+            assert scoped_after is not None
+            return 1 if scoped_after["missing"] + scoped_after["stale"] else 0
+        if args.limit is not None:
+            return 0
+        return 1 if remaining else 0
 
 
 if __name__ == "__main__":
