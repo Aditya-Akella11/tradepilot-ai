@@ -1,3 +1,4 @@
+import json
 import logging
 
 from sqlalchemy import func, select
@@ -11,7 +12,12 @@ from app.services.market_service import (
     _summary_from_bars,
     market_read_version,
 )
-from app.services.read_cache import market_read_cache
+from app.services.read_cache import (
+    market_read_cache,
+    persistent_cache_get,
+    persistent_cache_key,
+    persistent_cache_set,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -134,11 +140,46 @@ def get_stock_screener(
     page: int,
     page_size: int,
 ) -> ScreenerResponseOut:
-    cache_key = ("screener-base", market_read_version(db))
+    version = market_read_version(db)
+    cache_key = ("screener-base", version)
     cached = market_read_cache.get(cache_key)
     if cached is None:
-        matches, sectors = _build_screener_base(db)
-        market_read_cache.set(cache_key, (matches, sectors))
+        persistent_key = persistent_cache_key("screener-base", version)
+        payload = persistent_cache_get(db, persistent_key)
+        if payload:
+            try:
+                data = json.loads(payload)
+                matches = [
+                    (ScreenerStockOut.model_validate(item), cap)
+                    for item, cap in data["matches"]
+                ]
+                sectors = list(data["sectors"])
+                cached = (matches, sectors)
+                market_read_cache.set(cache_key, cached)
+                logger.info(
+                    "Screener persistent cache hit loaded 0 bar rows across %d tickers",
+                    len(matches),
+                )
+            except Exception:
+                cached = None
+        if cached is None:
+            matches, sectors = _build_screener_base(db)
+            market_read_cache.set(cache_key, (matches, sectors))
+            persistent_cache_set(
+                db,
+                persistent_key,
+                json.dumps(
+                    {
+                        "matches": [
+                            [item.model_dump(mode="json"), cap]
+                            for item, cap in matches
+                        ],
+                        "sectors": sectors,
+                    }
+                ),
+            )
+        else:
+            matches, sectors = cached
     else:
         matches, sectors = cached
         logger.info(
