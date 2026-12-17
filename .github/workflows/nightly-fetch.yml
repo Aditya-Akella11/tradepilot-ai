@@ -25,6 +25,9 @@ jobs:
         working-directory: backend
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          MARKET_DATA_BULK_API_KEY: ${{ secrets.MARKET_DATA_BULK_API_KEY }}
+          MARKET_DATA_BULK_API_SECRET: ${{ secrets.MARKET_DATA_BULK_API_SECRET }}
+          MARKET_DATA_BULK_BASE_URL: ${{ secrets.MARKET_DATA_BULK_BASE_URL }}
           MARKET_DATA_PRIMARY_API_KEY: ${{ secrets.MARKET_DATA_PRIMARY_API_KEY }}
           MARKET_DATA_PRIMARY_BASE_URL: ${{ secrets.MARKET_DATA_PRIMARY_BASE_URL }}
           MARKET_DATA_PRIMARY_AUTH_HEADER: ${{ secrets.MARKET_DATA_PRIMARY_AUTH_HEADER }}

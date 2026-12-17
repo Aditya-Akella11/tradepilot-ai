@@ -1,15 +1,40 @@
 """Update known tickers with missing completed daily bars from real providers.
 
+Nightly source order:
+1. Multi-symbol bulk source (batches of up to 100 symbols).
+2. Grouped whole-market daily source for remaining missing trading dates.
+3. Gap-only individual history/fallback/verification requests with prioritization,
+   deterministic cursor rotation, pacing, and per-source circuit breakers.
+
 The update is idempotent and never stores incomplete or invented daily bars.
 """
 
+from datetime import date, timedelta
+import inspect
 import re
 
 from sqlalchemy import func, select
 
+from app.adapters.market_data import (
+    DailyBarData,
+    MarketDataConfigurationError,
+    MarketDataEntitlementError,
+    MarketDataForbiddenError,
+    MarketDataRateLimitError,
+    MarketDataRequestError,
+    MarketDataSourcesUnavailableError,
+    get_market_data_adapter,
+)
+from app.config import get_settings
 from app.database import SessionLocal
-from app.models import PriceBarDaily, StockProfile
-from app.services.market_service import ensure_ticker_bars_up_to_today, effective_target_date
+from app.models import ApiFetchLog, PriceBarDaily, StockProfile
+from app.services.market_service import (
+    effective_target_date,
+    ensure_ticker_bars_up_to_today,
+    upsert_bars_bulk,
+)
+
+GAP_CURSOR_FETCH_TYPE = "nightly_gap_cursor"
 
 
 def _normalize_ticker(ticker: str) -> str:
@@ -19,18 +44,21 @@ def _normalize_ticker(ticker: str) -> str:
 def known_tickers(db) -> list[str]:
     profile_tickers = list(db.scalars(select(StockProfile.ticker)).all())
     bar_tickers = list(db.scalars(select(PriceBarDaily.ticker).distinct()).all())
-    return sorted({
-        normalized
-        for ticker in profile_tickers + bar_tickers
-        if (normalized := _normalize_ticker(ticker))
-    })
+    return sorted(
+        {
+            normalized
+            for ticker in profile_tickers + bar_tickers
+            if (normalized := _normalize_ticker(ticker))
+        }
+    )
 
 
-def latest_stored_dates(db) -> dict[str, object | None]:
-    latest: dict[str, object | None] = {}
+def latest_stored_dates(db) -> dict[str, date | None]:
+    latest: dict[str, date | None] = {}
     rows = db.execute(
-        select(PriceBarDaily.ticker, func.max(PriceBarDaily.date))
-        .group_by(PriceBarDaily.ticker)
+        select(PriceBarDaily.ticker, func.max(PriceBarDaily.date)).group_by(
+            PriceBarDaily.ticker
+        )
     ).all()
     for ticker, bar_date in rows:
         normalized = _normalize_ticker(ticker)
@@ -39,7 +67,7 @@ def latest_stored_dates(db) -> dict[str, object | None]:
     return latest
 
 
-def latest_stored_date(db, ticker: str):
+def latest_stored_date(db, ticker: str) -> date | None:
     return db.scalar(
         select(func.max(PriceBarDaily.date)).where(
             func.upper(PriceBarDaily.ticker) == ticker
@@ -62,43 +90,376 @@ def _safe_exception_message(exc: Exception) -> str:
     return message
 
 
+def _missing_weekdays(
+    latest_dates: list[date | None],
+    target: date,
+    history_start: date,
+) -> list[date]:
+    """Return each weekday missing for at least one stale ticker."""
+    missing: set[date] = set()
+    for latest in latest_dates:
+        start = history_start if latest is None else latest + timedelta(days=1)
+        current = start
+        while current <= target:
+            if current.weekday() < 5:
+                missing.add(current)
+            current += timedelta(days=1)
+    return sorted(missing)
+
+
+def _read_gap_cursor(db) -> str | None:
+    return db.scalar(
+        select(ApiFetchLog.ticker)
+        .where(ApiFetchLog.fetch_type == GAP_CURSOR_FETCH_TYPE)
+        .order_by(ApiFetchLog.id.desc())
+        .limit(1)
+    )
+
+
+def _write_gap_cursor(db, ticker: str, detail: str) -> None:
+    db.add(
+        ApiFetchLog(
+            ticker=ticker,
+            fetch_type=GAP_CURSOR_FETCH_TYPE,
+            adapter_name="nightly",
+            date_from=None,
+            date_to=None,
+            bars_saved=0,
+            status="cursor",
+            detail=detail,
+        )
+    )
+    db.commit()
+
+
+def _prioritize_gap_tickers(
+    tickers: list[str],
+    latest: dict[str, date | None],
+    last_cursor: str | None,
+    rotation_universe: list[str] | None = None,
+) -> list[str]:
+    """Order tickers: no bars first, then oldest stored date, rotated past last_cursor."""
+    universe = sorted(set(rotation_universe or tickers))
+    positions = {ticker: index for index, ticker in enumerate(universe)}
+    cursor_position = positions.get(last_cursor, -1) if last_cursor else -1
+
+    def rotated_position(ticker: str) -> int:
+        return (positions.get(ticker, len(universe)) - cursor_position - 1) % max(
+            len(universe), 1
+        )
+
+    no_bars = sorted(
+        (t for t in tickers if latest.get(t) is None),
+        key=rotated_position,
+    )
+    stale_with_dates = sorted(
+        (t for t in tickers if latest.get(t) is not None),
+        key=lambda t: (latest[t], rotated_position(t)),
+    )
+    return no_bars + stale_with_dates
+
+
+def _call_gap_fill(db, ticker: str, adapter) -> tuple[list, str]:
+    sig = inspect.signature(ensure_ticker_bars_up_to_today)
+    if "adapter" in sig.parameters:
+        return ensure_ticker_bars_up_to_today(db, ticker, adapter=adapter)
+    return ensure_ticker_bars_up_to_today(db, ticker)
+
+
 def main() -> int:
     target = effective_target_date()
+    settings = get_settings()
+    adapter = get_market_data_adapter()
+
     with SessionLocal() as db:
         tickers = known_tickers(db)
         print(f"Nightly fetch: {len(tickers)} known tickers, target completed day = {target}")
-        outcomes = {
+
+        initial_fetch_log_id = db.scalar(select(func.max(ApiFetchLog.id))) or 0
+        initial_latest = latest_stored_dates(db)
+        already_current = [
+            t for t in tickers if initial_latest.get(t) is not None and initial_latest[t] >= target
+        ]
+        missing_tickers = [
+            t for t in tickers if initial_latest.get(t) is None or initial_latest[t] < target
+        ]
+
+        # Track per-source metrics for transparent reporting.
+        bulk_stats = {
+            "configured": bool(getattr(adapter, "is_bulk_configured", False)),
+            "batches": 0,
+            "requests": 0,
+            "pages": 0,
+            "inserted": 0,
+            "updated": 0,
+            "failed": 0,
+            "invalid_symbols": set(),
+            "status": (
+                "not_configured (falling through)"
+                if not getattr(adapter, "is_bulk_configured", False)
+                else "pending"
+            ),
+        }
+        grouped_stats = {
+            "attempted": 0,
+            "succeeded": 0,
+            "failed": 0,
+            "empty": 0,
+            "inserted": 0,
+            "updated": 0,
+            "status": "skipped",
+        }
+        gap_stats = {
+            "attempted": 0,
+            "rate_limited": 0,
+            "source_unavailable": 0,
+            "circuit_breaker_stopped": False,
+        }
+
+        # Stage 1: Multi-symbol bulk source
+        if missing_tickers and bulk_stats["configured"]:
+            recent_missing = [
+                t
+                for t in missing_tickers
+                if initial_latest.get(t) is not None
+                and (target - initial_latest[t]).days <= 30  # type: ignore[operator]
+            ]
+            backfill_missing = [
+                t for t in missing_tickers if t not in set(recent_missing)
+            ]
+            ranges: list[tuple[list[str], date]] = []
+            if recent_missing:
+                recent_start = min(
+                    initial_latest[t] + timedelta(days=1)  # type: ignore[operator]
+                    for t in recent_missing
+                )
+                ranges.append((recent_missing, recent_start))
+            if backfill_missing:
+                ranges.append((backfill_missing, settings.history_start_date))
+
+            def save_bulk_page(page_bars, symbols, start):
+                requested = set(symbols)
+                eligible = [
+                    bar
+                    for bar in page_bars
+                    if bar.ticker.strip().upper() in requested
+                    and start <= bar.date <= target
+                ]
+                inserted, updated = upsert_bars_bulk(db, eligible)
+                bulk_stats["inserted"] += inserted
+                bulk_stats["updated"] += updated
+
+            try:
+                for batch_symbols, batch_start in ranges:
+                    def save_page(page_bars, symbols=batch_symbols, start=batch_start):
+                        save_bulk_page(page_bars, symbols, start)
+
+                    fetch_bulk = adapter.fetch_bulk_daily_bars
+                    supports_streaming = "on_bars" in inspect.signature(
+                        fetch_bulk
+                    ).parameters
+                    if supports_streaming:
+                        res = fetch_bulk(
+                            batch_symbols,
+                            batch_start,
+                            target,
+                            on_bars=save_page,
+                        )
+                    else:
+                        res = fetch_bulk(batch_symbols, batch_start, target)
+                    bulk_stats["batches"] += res.batches_attempted
+                    bulk_stats["requests"] += res.requests_made
+                    bulk_stats["pages"] += res.pages_fetched
+                    bulk_stats["invalid_symbols"].update(res.failed_symbols)
+                    if not supports_streaming:
+                        save_bulk_page(res.bars, batch_symbols, batch_start)
+                bulk_stats["status"] = (
+                    "partial_invalid_symbols"
+                    if bulk_stats["invalid_symbols"]
+                    else "ok"
+                )
+            except MarketDataEntitlementError as exc:
+                bulk_stats["failed"] += 1
+                partial = getattr(exc, "bulk_result", None)
+                if partial is not None:
+                    bulk_stats["batches"] += partial.batches_attempted
+                    bulk_stats["requests"] += partial.requests_made
+                    bulk_stats["pages"] += partial.pages_fetched
+                    bulk_stats["invalid_symbols"].update(partial.failed_symbols)
+                bulk_stats["status"] = f"entitlement_unavailable ({_safe_exception_message(exc)})"
+            except MarketDataRateLimitError as exc:
+                bulk_stats["failed"] += 1
+                partial = getattr(exc, "bulk_result", None)
+                if partial is not None:
+                    bulk_stats["batches"] += partial.batches_attempted
+                    bulk_stats["requests"] += partial.requests_made
+                    bulk_stats["pages"] += partial.pages_fetched
+                    bulk_stats["invalid_symbols"].update(partial.failed_symbols)
+                bulk_stats["status"] = f"rate_limited ({_safe_exception_message(exc)})"
+            except (MarketDataRequestError, MarketDataConfigurationError) as exc:
+                bulk_stats["failed"] += 1
+                partial = getattr(exc, "bulk_result", None)
+                if partial is not None:
+                    bulk_stats["batches"] += partial.batches_attempted
+                    bulk_stats["requests"] += partial.requests_made
+                    bulk_stats["pages"] += partial.pages_fetched
+                    bulk_stats["invalid_symbols"].update(partial.failed_symbols)
+                bulk_stats["status"] = f"unavailable ({_safe_exception_message(exc)})"
+
+        # Recompute latest dates via grouped SQL only if bulk saved bars
+        latest_after_bulk = (
+            latest_stored_dates(db)
+            if bulk_stats["inserted"] + bulk_stats["updated"] > 0
+            else initial_latest
+        )
+        still_missing = [
+            t for t in missing_tickers if latest_after_bulk.get(t) is None or latest_after_bulk[t] < target
+        ]
+
+        # Stage 2: Grouped whole-market daily source
+        can_grouped = hasattr(adapter, "fetch_grouped_daily_bars") and (
+            getattr(adapter, "_history_fallback", object()) is not None
+        )
+        if still_missing and can_grouped:
+            missing_set = set(still_missing)
+            grouped_dates = _missing_weekdays(
+                [latest_after_bulk.get(t) for t in still_missing],
+                target,
+                settings.history_start_date,
+            )
+            for gdate in grouped_dates:
+                grouped_stats["attempted"] += 1
+                try:
+                    grouped_bars = adapter.fetch_grouped_daily_bars(gdate, missing_set)
+                    valid_bars = [
+                        b
+                        for b in grouped_bars
+                        if b.ticker.strip().upper() in missing_set and b.date == gdate
+                    ]
+                    ins, upd = upsert_bars_bulk(db, valid_bars)
+                    grouped_stats["inserted"] += ins
+                    grouped_stats["updated"] += upd
+                    if not valid_bars:
+                        grouped_stats["empty"] += 1
+                    grouped_stats["succeeded"] += 1
+                    grouped_stats["status"] = (
+                        "empty responses"
+                        if grouped_stats["empty"] == grouped_stats["succeeded"]
+                        else "ok"
+                    )
+                except (MarketDataForbiddenError, MarketDataRateLimitError) as exc:
+                    grouped_stats["failed"] += 1
+                    grouped_stats["status"] = f"stopped ({_safe_exception_message(exc)})"
+                    break
+                except (MarketDataRequestError, MarketDataConfigurationError) as exc:
+                    grouped_stats["failed"] += 1
+                    grouped_stats["status"] = f"unavailable ({_safe_exception_message(exc)})"
+                    break
+
+        # Recompute latest dates via grouped SQL only if grouped saved bars
+        latest_after_grouped = (
+            latest_stored_dates(db)
+            if grouped_stats["inserted"] + grouped_stats["updated"] > 0
+            else latest_after_bulk
+        )
+        gap_tickers = [
+            t
+            for t in missing_tickers
+            if latest_after_grouped.get(t) is None or latest_after_grouped[t] < target
+        ]
+
+        # Stage 3: Gap-only individual requests (prioritized + cursor-rotated)
+        outcomes: dict[str, list[str]] = {
             "updated": [],
-            "already_current": [],
+            "already_current": list(already_current),
             "no_bars_returned": [],
             "still_stale_after_fetch": [],
             "failed": [],
         }
         exceptions: dict[str, str] = {}
-        latest = latest_stored_dates(db)
+        attempted_sources: dict[str, str] = {}
 
-        for ticker in tickers:
-            before = latest.get(ticker)
-            if before is not None and before >= target:
-                outcomes["already_current"].append(ticker)
-                continue
-            try:
-                _bars, source = ensure_ticker_bars_up_to_today(db, ticker)
-                after = latest_stored_date(db, ticker)
-                latest[ticker] = after
-                if after is not None and after >= target:
-                    outcomes["updated"].append(ticker)
-                elif source == "fetched_live_and_saved":
-                    outcomes["still_stale_after_fetch"].append(ticker)
-                else:
-                    outcomes["no_bars_returned"].append(ticker)
-            except Exception as exc:  # one ticker must not stop the batch
-                db.rollback()
-                message = _safe_exception_message(exc)
-                outcomes["failed"].append(ticker)
-                exceptions[ticker] = message
+        # Tickers resolved by Stage 1 / Stage 2 are already updated!
+        gap_set = set(gap_tickers)
+        for t in missing_tickers:
+            if t not in gap_set:
+                outcomes["updated"].append(t)
+
+        if gap_tickers:
+            last_cursor = _read_gap_cursor(db)
+            prioritized = _prioritize_gap_tickers(
+                gap_tickers,
+                latest_after_grouped,
+                last_cursor,
+                rotation_universe=tickers,
+            )
+            last_attempted: str | None = None
+
+            for idx, ticker in enumerate(prioritized):
+                gap_stats["attempted"] += 1
+                last_attempted = ticker
+                try:
+                    _bars, source = _call_gap_fill(db, ticker, adapter)
+                    attempted_sources[ticker] = source
+                except MarketDataRateLimitError as exc:
+                    db.rollback()
+                    message = _safe_exception_message(exc)
+                    gap_stats["rate_limited"] += 1
+                    gap_stats["circuit_breaker_stopped"] = True
+                    outcomes["failed"].append(ticker)
+                    exceptions[ticker] = message
+                    for remaining_ticker in prioritized[idx + 1 :]:
+                        gap_stats["rate_limited"] += 1
+                        outcomes["failed"].append(remaining_ticker)
+                        exceptions[remaining_ticker] = "skipped after rate-limit circuit breaker"
+                    break
+                except (MarketDataForbiddenError, MarketDataSourcesUnavailableError) as exc:
+                    db.rollback()
+                    message = _safe_exception_message(exc)
+                    gap_stats["source_unavailable"] += 1
+                    gap_stats["circuit_breaker_stopped"] = True
+                    outcomes["failed"].append(ticker)
+                    exceptions[ticker] = message
+                    for remaining_ticker in prioritized[idx + 1 :]:
+                        outcomes["failed"].append(remaining_ticker)
+                        exceptions[remaining_ticker] = (
+                            "skipped after all configured history sources were unavailable"
+                        )
+                    break
+                except Exception as exc:  # one ticker must not stop the batch
+                    db.rollback()
+                    message = _safe_exception_message(exc)
+                    outcomes["failed"].append(ticker)
+                    exceptions[ticker] = message
+
+            if last_attempted:
+                _write_gap_cursor(
+                    db,
+                    last_attempted,
+                    f"Last gap-fill ticker attempted for {target.isoformat()}",
+                )
 
         latest = latest_stored_dates(db)
+        gap_changes = db.execute(
+            select(ApiFetchLog.adapter_name, func.sum(ApiFetchLog.bars_saved))
+            .where(
+                ApiFetchLog.id > initial_fetch_log_id,
+                ApiFetchLog.fetch_type == "daily_bars",
+            )
+            .group_by(ApiFetchLog.adapter_name)
+        ).all()
+        gap_changes_text = ", ".join(
+            f"{source}={int(count or 0)}" for source, count in gap_changes
+        ) or "none"
+        for ticker, source in attempted_sources.items():
+            after = latest.get(ticker)
+            if after is not None and after >= target:
+                outcomes["updated"].append(ticker)
+            elif source == "fetched_live_and_saved":
+                outcomes["still_stale_after_fetch"].append(ticker)
+            else:
+                outcomes["no_bars_returned"].append(ticker)
+
         incomplete = [
             ticker
             for ticker in tickers
@@ -107,6 +468,22 @@ def main() -> int:
         count = len(tickers)
         current_count = count - len(incomplete)
 
+        print(
+            "Source summary: "
+            f"bulk[configured={bulk_stats['configured']}, status={bulk_stats['status']}, "
+            f"batches={bulk_stats['batches']}, requests={bulk_stats['requests']}, "
+            f"pages={bulk_stats['pages']}, failed={bulk_stats['failed']}, "
+            f"inserted={bulk_stats['inserted']}, updated={bulk_stats['updated']}, "
+            f"invalid_symbols={len(bulk_stats['invalid_symbols'])}], "
+            f"grouped[attempted={grouped_stats['attempted']}, succeeded={grouped_stats['succeeded']}, "
+            f"failed={grouped_stats['failed']}, empty={grouped_stats['empty']}, "
+            f"inserted={grouped_stats['inserted']}, updated={grouped_stats['updated']}, "
+            f"status={grouped_stats['status']}], "
+            f"gap_fill[attempted={gap_stats['attempted']}, rate_limited={gap_stats['rate_limited']}, "
+            f"source_unavailable={gap_stats['source_unavailable']}, "
+            f"bars_changed_by_source={gap_changes_text}, "
+            f"stopped={gap_stats['circuit_breaker_stopped']}]"
+        )
         print(
             "Outcome counts: "
             f"{len(outcomes['updated'])} updated, "
@@ -131,9 +508,8 @@ def main() -> int:
             print("  none")
         for ticker in incomplete:
             outcome = next(
-                name
-                for name, names in outcomes.items()
-                if ticker in names
+                (name for name, names in outcomes.items() if ticker in names),
+                "failed",
             )
             latest_date = latest.get(ticker)
             latest_text = latest_date.isoformat() if latest_date is not None else "no bars"

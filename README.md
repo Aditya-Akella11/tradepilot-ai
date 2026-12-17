@@ -95,3 +95,53 @@ data only and do not call a live source or load full price history.
 
 Fundamentals are for education only, not financial advice or a personal
 recommendation.
+
+## Scheduled data refresh and recovery
+
+The nightly price workflow targets the latest completed trading day. It first
+requests adjusted daily bars in multi-symbol batches of at most 100 symbols,
+then requests one grouped whole-market response per missing weekday, and uses
+individual history and verification requests only for final gaps. Stored
+bars use split-adjusted prices consistently across these
+sources. The bulk source requests consolidated market data; if that entitlement
+is unavailable, it records the issue and falls through rather than substituting
+single-exchange volume.
+
+Requests are paced independently by source. Transient rate limits and server
+errors receive bounded backoff with jitter, and a source that repeatedly
+returns a rate limit is stopped for that run. By default, the circuit breaker
+opens after two consecutive rate-limit responses; retry waits are bounded to
+30 seconds with jitter. Shorter `Retry-After` values extend the wait; longer
+server-specified waits stop that source for the run. The job reports per-source
+attempts, outcomes, and final coverage, and
+exits unsuccessfully if any known ticker is not current through the target
+day. Gap filling starts with tickers
+with no bars, then the stalest stored dates, and uses a persisted cursor to
+rotate ties across manual retries. Current tickers are not requested again.
+
+To recover an incomplete nightly run, inspect its incomplete ticker and source
+summary, correct unavailable data entitlement/configuration in the backend
+environment or repository Actions secrets, then rerun **Nightly price fetch**
+with `workflow_dispatch`. The rerun resumes from PostgreSQL coverage; it does
+not restart the full universe from its alphabetical beginning. Do not treat
+the run as complete until its reported coverage is complete.
+
+The weekly Fundamentals workflow fetches metrics only for existing profiles.
+Missing fundamentals are processed first, followed by the oldest refresh time
+and ticker; fresh rows within seven days are skipped unless a forced refresh is
+requested. `--limit` processes only the highest-priority eligible rows. A
+partial or rate-limited run reports database-backed coverage and exits
+unsuccessfully while missing or stale rows remain.
+
+For manual Fundamentals recovery, run **Weekly Fundamentals** with
+`workflow_dispatch`, or from `backend` run:
+
+```bash
+python -m scripts.refresh_fundamentals
+```
+
+The next run naturally resumes with missing and stalest rows. Use
+`--limit N` for a bounded recovery batch, `--ticker SYMBOL` for one profile,
+or `--force` to refresh fresh rows intentionally. Verify that final coverage
+has no remaining missing or stale fundamentals before considering recovery
+complete.
