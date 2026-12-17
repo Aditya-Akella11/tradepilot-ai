@@ -432,6 +432,7 @@ def search_stocks(
         db.scalars(
             select(StockProfile)
             .where(
+                StockProfile.is_active.is_(True),
                 or_(
                     func.lower(StockProfile.ticker).contains(needle),
                     func.lower(StockProfile.name).contains(needle),
@@ -465,6 +466,7 @@ def stock_ticker_catalog(
         return cached
     rows = db.execute(
         select(StockProfile.ticker, StockProfile.name, StockProfile.sector)
+        .where(StockProfile.is_active.is_(True))
         .order_by(StockProfile.ticker.asc())
     ).all()
     result = [

@@ -812,7 +812,13 @@ def get_market_overview(db: Session) -> MarketOverviewOut:
 def _build_market_overview(db: Session) -> MarketOverviewOut:
     settings = get_settings()
 
-    profiles = list(db.scalars(select(StockProfile).order_by(StockProfile.ticker.asc())).all())
+    profiles = list(
+        db.scalars(
+            select(StockProfile)
+            .where(StockProfile.is_active.is_(True))
+            .order_by(StockProfile.ticker.asc())
+        ).all()
+    )
     requested_tickers = [profile.ticker for profile in profiles]
     requested_tickers.extend(symbol for symbol, *_ in INDEX_PROXIES)
     bars_by_ticker = _load_bars_for_tickers(db, requested_tickers)

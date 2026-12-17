@@ -82,7 +82,11 @@ class FundamentalsContext:
 
 def load_fundamentals_context(db: Session) -> FundamentalsContext:
     profiles = list(
-        db.scalars(select(StockProfile).order_by(StockProfile.ticker.asc())).all()
+        db.scalars(
+            select(StockProfile)
+            .where(StockProfile.is_active.is_(True))
+            .order_by(StockProfile.ticker.asc())
+        ).all()
     )
     profiles_by_ticker = {profile.ticker: profile for profile in profiles}
     fundamentals_by_ticker = {

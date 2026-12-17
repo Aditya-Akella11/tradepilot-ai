@@ -74,6 +74,7 @@ def _coverage(db, cutoff: datetime, ticker: str | None = None) -> dict[str, int]
         )
         .select_from(StockProfile)
         .outerjoin(StockFundamentals, StockFundamentals.ticker == StockProfile.ticker)
+        .where(StockProfile.is_active.is_(True))
     )
     if ticker:
         query = query.where(StockProfile.ticker == ticker)
@@ -102,6 +103,7 @@ def _priority_query(ticker: str | None, force: bool, cutoff: datetime):
     query = (
         select(StockProfile.ticker)
         .outerjoin(StockFundamentals, StockFundamentals.ticker == StockProfile.ticker)
+        .where(StockProfile.is_active.is_(True))
     )
     if ticker:
         query = query.where(StockProfile.ticker == ticker)

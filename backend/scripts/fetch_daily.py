@@ -52,15 +52,25 @@ def _normalize_ticker(ticker: str) -> str:
 
 
 def known_tickers(db) -> list[str]:
-    profile_tickers = list(db.scalars(select(StockProfile.ticker)).all())
-    bar_tickers = list(db.scalars(select(PriceBarDaily.ticker).distinct()).all())
-    return sorted(
-        {
-            normalized
-            for ticker in profile_tickers + bar_tickers
-            if (normalized := _normalize_ticker(ticker))
-        }
-    )
+    profiles = db.execute(
+        select(StockProfile.ticker, StockProfile.is_active)
+    ).all()
+    active = {
+        normalized
+        for ticker, is_active in profiles
+        if is_active and (normalized := _normalize_ticker(ticker))
+    }
+    inactive = {
+        normalized
+        for ticker, is_active in profiles
+        if not is_active and (normalized := _normalize_ticker(ticker))
+    }
+    bar_tickers = {
+        normalized
+        for ticker in db.scalars(select(PriceBarDaily.ticker).distinct()).all()
+        if (normalized := _normalize_ticker(ticker))
+    }
+    return sorted(active | (bar_tickers - inactive))
 
 
 def latest_stored_dates(db) -> dict[str, date | None]:

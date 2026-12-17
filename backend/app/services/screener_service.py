@@ -20,11 +20,16 @@ def _build_screener_base(
     db: Session,
 ) -> tuple[list[tuple[ScreenerStockOut, float | None]], list[str]]:
     profiles = list(
-        db.scalars(select(StockProfile).order_by(StockProfile.ticker.asc())).all()
+        db.scalars(
+            select(StockProfile)
+            .where(StockProfile.is_active.is_(True))
+            .order_by(StockProfile.ticker.asc())
+        ).all()
     )
     sectors = list(
         db.scalars(
             select(StockProfile.sector)
+            .where(StockProfile.is_active.is_(True))
             .distinct()
             .order_by(StockProfile.sector.asc())
         ).all()
