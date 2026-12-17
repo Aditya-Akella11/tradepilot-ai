@@ -5,8 +5,9 @@ from datetime import date, datetime, time, timedelta
 from typing import Iterable, NamedTuple, Sequence
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, select
+from sqlalchemy import func, literal_column, or_, select, tuple_
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
 from app.adapters.market_data import (
@@ -38,6 +39,7 @@ from app.schemas import (
 )
 from app.services.cache import quote_cache
 from app.services.fundamentals_service import compute_fundamentals
+from app.services.read_cache import market_read_cache
 from app.services.indicators import (
     compute_indicators_from_bars,
     derive_ai_summary,
@@ -50,6 +52,28 @@ from app.services.indicators import (
 
 logger = logging.getLogger(__name__)
 SUMMARY_BAR_LIMIT = 260
+
+
+def market_read_version(db: Session) -> tuple:
+    version_values = db.execute(
+        select(
+            select(func.max(StockProfile.id)).scalar_subquery(),
+            select(func.max(PriceBarDaily.id)).scalar_subquery(),
+            select(func.max(PriceBarDaily.date)).scalar_subquery(),
+            select(func.max(StockFundamentals.id)).scalar_subquery(),
+            select(func.max(StockFundamentals.fetched_at)).scalar_subquery(),
+            select(func.max(SignalSnapshot.id)).scalar_subquery(),
+            select(func.max(SignalSnapshot.bar_date)).scalar_subquery(),
+            select(func.max(ApiFetchLog.id)).scalar_subquery(),
+        )
+    ).one()
+    settings = get_settings()
+    return (
+        effective_target_date(),
+        settings.reference_today,
+        settings.historical_cutoff_date,
+        *version_values,
+    )
 
 
 class PriceBarRow(NamedTuple):
@@ -135,6 +159,16 @@ def _load_chart_bars(db: Session, ticker: str) -> list[PriceBarRow]:
     return [_bar_from_row(row) for row in rows]
 
 
+def _load_latest_bar(db: Session, ticker: str) -> tuple[date, float] | None:
+    row = db.execute(
+        select(PriceBarDaily.date, PriceBarDaily.close)
+        .where(PriceBarDaily.ticker == ticker)
+        .order_by(PriceBarDaily.date.desc())
+        .limit(1)
+    ).first()
+    return (row.date, float(row.close)) if row else None
+
+
 TICKER_PATTERN = re.compile(r"^[A-Z]{1,5}(\.[A-Z])?$")
 MARKET_CLOSE_HOUR_ET = 16  # nightly-final: a day counts as completed after 18:00 ET
 
@@ -169,16 +203,66 @@ def effective_target_date() -> date:
     return min(settings.reference_today, last_completed_trading_day())
 
 
-def _save_bars_idempotent(db: Session, bars: list[DailyBarData]) -> int:
-    """Insert missing daily bars without raising on duplicate (ticker, date)."""
+def upsert_bars_bulk(db: Session, bars: list[DailyBarData]) -> tuple[int, int]:
+    """Idempotent upsert by (ticker, date). Returns (inserted_count, updated_count)."""
     if not bars:
-        return 0
-    saved = 0
+        return 0, 0
+
+    deduped: dict[tuple[str, date], DailyBarData] = {}
+    for b in bars:
+        deduped[(b.ticker.strip().upper(), b.date)] = DailyBarData(
+            ticker=b.ticker.strip().upper(),
+            date=b.date,
+            open=float(b.open),
+            high=float(b.high),
+            low=float(b.low),
+            close=float(b.close),
+            volume=int(b.volume),
+        )
+    unique_bars = list(deduped.values())
+
     dialect_name = db.bind.dialect.name if db.bind is not None else ""
-    if dialect_name == "postgresql":
+    inserted = updated = 0
+    chunk_size = 1000 if dialect_name == "postgresql" else 100
+    for idx in range(0, len(unique_bars), chunk_size):
+        chunk = unique_bars[idx : idx + chunk_size]
+        existing = {}
+        if dialect_name != "postgresql":
+            keys = [(b.ticker, b.date) for b in chunk]
+            existing_rows = db.execute(
+                select(
+                    PriceBarDaily.ticker,
+                    PriceBarDaily.date,
+                    PriceBarDaily.open,
+                    PriceBarDaily.high,
+                    PriceBarDaily.low,
+                    PriceBarDaily.close,
+                    PriceBarDaily.volume,
+                ).where(tuple_(PriceBarDaily.ticker, PriceBarDaily.date).in_(keys))
+            ).all()
+            existing = {
+                (row.ticker, row.date): row
+                for row in existing_rows
+            }
+            for bar in chunk:
+                row = existing.get((bar.ticker, bar.date))
+                if row is None:
+                    inserted += 1
+                elif any(
+                    current != incoming
+                    for current, incoming in (
+                        (row.open, bar.open),
+                        (row.high, bar.high),
+                        (row.low, bar.low),
+                        (row.close, bar.close),
+                        (row.volume, bar.volume),
+                    )
+                ):
+                    updated += 1
+
         rows = [
             {
-                "ticker": b.ticker.upper(),
+                "ticker": b.ticker,
                 "date": b.date,
                 "open": b.open,
                 "high": b.high,
@@ -186,40 +270,68 @@ def _save_bars_idempotent(db: Session, bars: list[DailyBarData]) -> int:
                 "close": b.close,
                 "volume": b.volume,
             }
-            for b in bars
+            for b in chunk
         ]
-        stmt = (
-            pg_insert(PriceBarDaily)
-            .values(rows)
-            .on_conflict_do_nothing(index_elements=["ticker", "date"])
-        )
-        res = db.execute(stmt)
-        saved = int(res.rowcount or 0)
-        db.commit()
-        return saved
+        if dialect_name == "postgresql":
+            stmt = pg_insert(PriceBarDaily).values(rows)
+        elif dialect_name == "sqlite":
+            stmt = sqlite_insert(PriceBarDaily).values(rows)
+        else:
+            for b in chunk:
+                row = existing.get((b.ticker, b.date))
+                if row is None:
+                    db.add(
+                        PriceBarDaily(
+                            ticker=b.ticker,
+                            date=b.date,
+                            open=b.open,
+                            high=b.high,
+                            low=b.low,
+                            close=b.close,
+                            volume=b.volume,
+                        )
+                    )
+                else:
+                    row.open, row.high, row.low = b.open, b.high, b.low
+                    row.close, row.volume = b.close, b.volume
+            continue
 
-    for b in bars:
-        exists = db.scalar(
-            select(PriceBarDaily.id).where(
-                PriceBarDaily.ticker == b.ticker.upper(),
-                PriceBarDaily.date == b.date,
-            )
+        stmt = stmt.on_conflict_do_update(
+            index_elements=["ticker", "date"],
+            set_={
+                "open": stmt.excluded.open,
+                "high": stmt.excluded.high,
+                "low": stmt.excluded.low,
+                "close": stmt.excluded.close,
+                "volume": stmt.excluded.volume,
+            },
+            where=or_(
+                PriceBarDaily.open != stmt.excluded.open,
+                PriceBarDaily.high != stmt.excluded.high,
+                PriceBarDaily.low != stmt.excluded.low,
+                PriceBarDaily.close != stmt.excluded.close,
+                PriceBarDaily.volume != stmt.excluded.volume,
+            ),
         )
-        if exists is None:
-            db.add(
-                PriceBarDaily(
-                    ticker=b.ticker.upper(),
-                    date=b.date,
-                    open=b.open,
-                    high=b.high,
-                    low=b.low,
-                    close=b.close,
-                    volume=b.volume,
-                )
-            )
-            saved += 1
+        if dialect_name == "postgresql":
+            inserted_flags = db.execute(
+                stmt.returning(literal_column("(xmax = 0)"))
+            ).scalars()
+            for was_inserted in inserted_flags:
+                if was_inserted:
+                    inserted += 1
+                else:
+                    updated += 1
+        else:
+            db.execute(stmt)
     db.commit()
-    return saved
+    return inserted, updated
+
+
+def _save_bars_idempotent(db: Session, bars: list[DailyBarData]) -> int:
+    """Insert missing daily bars or update revised bars by (ticker, date)."""
+    inserted, updated = upsert_bars_bulk(db, bars)
+    return inserted + updated
 
 
 def _load_bars(db: Session, ticker: str) -> list[PriceBarRow]:
@@ -229,6 +341,10 @@ def _load_bars(db: Session, ticker: str) -> list[PriceBarRow]:
 def ensure_ticker_bars_up_to_today(
     db: Session,
     ticker: str,
+    *,
+    adapter=None,
+    latest_known: tuple[date | None, float | None] | None = None,
+    load_chart_bars: bool = True,
 ) -> tuple[list[PriceBarRow], DataSourceBadge]:
     """Database-first gap-fill (the on-search safety net).
 
@@ -244,8 +360,17 @@ def ensure_ticker_bars_up_to_today(
     norm_ticker = ticker.strip().upper()
     target = effective_target_date()
 
-    bars = _load_chart_bars(db, norm_ticker)
-    latest_db_date = bars[-1].date if bars else None
+    bars = _load_chart_bars(db, norm_ticker) if load_chart_bars else []
+    if latest_known is not None and not load_chart_bars:
+        latest_db_date, last_known_close = latest_known
+    elif load_chart_bars:
+        latest_db_date = bars[-1].date if bars else None
+        last_known_close = float(bars[-1].close) if bars else None
+    else:
+        latest_bar = _load_latest_bar(db, norm_ticker)
+        latest_db_date, last_known_close = (
+            latest_bar if latest_bar is not None else (None, None)
+        )
     if latest_db_date is not None and latest_db_date >= target:
         return bars, "from_database"
 
@@ -257,8 +382,7 @@ def ensure_ticker_bars_up_to_today(
     if fetch_start > target:
         return bars, "from_database"
 
-    last_known_close = float(bars[-1].close) if bars else None
-    adapter = get_market_data_adapter()
+    adapter = adapter or get_market_data_adapter()
     try:
         fetched_bars = adapter.fetch_daily_bars(
             ticker=norm_ticker,
@@ -305,7 +429,8 @@ def ensure_ticker_bars_up_to_today(
                 "volume": latest_fetched.volume,
             },
         )
-        bars = _load_chart_bars(db, norm_ticker)
+        if load_chart_bars:
+            bars = _load_chart_bars(db, norm_ticker)
         return bars, "fetched_live_and_saved"
 
     return bars, "from_database"
@@ -674,9 +799,26 @@ def _index_from_bars(
 
 
 def get_market_overview(db: Session) -> MarketOverviewOut:
+    key = ("market-overview", market_read_version(db))
+    cached = market_read_cache.get(key)
+    if cached is not None:
+        logger.info("Market overview cache hit loaded 0 bar rows")
+        return cached
+    result = _build_market_overview(db)
+    market_read_cache.set(key, result)
+    return result
+
+
+def _build_market_overview(db: Session) -> MarketOverviewOut:
     settings = get_settings()
 
-    profiles = list(db.scalars(select(StockProfile).order_by(StockProfile.ticker.asc())).all())
+    profiles = list(
+        db.scalars(
+            select(StockProfile)
+            .where(StockProfile.is_active.is_(True))
+            .order_by(StockProfile.ticker.asc())
+        ).all()
+    )
     requested_tickers = [profile.ticker for profile in profiles]
     requested_tickers.extend(symbol for symbol, *_ in INDEX_PROXIES)
     bars_by_ticker = _load_bars_for_tickers(db, requested_tickers)

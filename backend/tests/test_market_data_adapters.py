@@ -36,6 +36,31 @@ def test_adapter_selection_uses_role_names_and_configured_test_urls(live_adapter
     assert live_adapter._history.base_url == "https://history.example/root"
 
 
+def test_live_fundamentals_fetch_delegates_to_metrics_only_method(live_adapter, monkeypatch):
+    expected = market_data.FundamentalsData(
+        ticker="AAPL",
+        revenue_growth_ttm_yoy=3.0,
+    )
+    calls = []
+
+    def fetch_metrics(ticker):
+        calls.append(ticker)
+        return expected
+
+    def profile_request(_ticker):
+        raise AssertionError("profile request made")
+
+    monkeypatch.setattr(live_adapter._primary, "fetch_fundamentals", fetch_metrics)
+    monkeypatch.setattr(
+        live_adapter._primary,
+        "fetch_company_profile_and_fundamentals",
+        profile_request,
+    )
+
+    assert live_adapter.fetch_fundamentals("AAPL") is expected
+    assert calls == ["AAPL"]
+
+
 def test_daily_bar_fallback_order_and_log_label(live_adapter, monkeypatch):
     attempts = []
     expected_bar = market_data.DailyBarData(
@@ -405,3 +430,438 @@ def test_market_data_errors_do_not_expose_configured_url(monkeypatch):
 
     assert "primary" in str(error.value)
     assert "primary.example" not in str(error.value)
+
+
+def test_bulk_adapter_batches_100_symbols_and_follows_next_page_token(monkeypatch):
+    from datetime import datetime, timezone
+
+    adapter = market_data.BulkMarketDataAdapter(
+        api_key="bulk-key",
+        api_secret="bulk-secret",
+        base_url="https://bulk.example",
+    )
+    calls = []
+    fixed_now = datetime(2026, 12, 15, 22, 0, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(market_data, "_utcnow", lambda: fixed_now)
+
+    def fake_request(url, *, headers=None, params=None, source="bulk", **_kwargs):
+        calls.append({"url": url, "headers": headers, "params": dict(params or {})})
+        page_token = (params or {}).get("page_token")
+        if page_token == "page-2":
+            return {
+                "bars": {
+                    "SYM099": [
+                        {
+                            "t": "2026-12-15T05:00:00Z",
+                            "o": 20.0,
+                            "h": 21.0,
+                            "l": 19.5,
+                            "c": 20.5,
+                            "v": 2000,
+                        }
+                    ]
+                },
+                "next_page_token": None,
+            }
+        first_sym = (params or {}).get("symbols", "").split(",")[0]
+        return {
+            "bars": {
+                first_sym: [
+                    {
+                        "t": "2026-12-15T05:00:00Z",
+                        "o": 10.0,
+                        "h": 11.0,
+                        "l": 9.5,
+                        "c": 10.5,
+                        "v": 1000,
+                    }
+                ]
+            },
+            "next_page_token": "page-2" if first_sym == "SYM000" else None,
+        }
+
+    monkeypatch.setattr(market_data, "_get_json", fake_request)
+
+    symbols = [f"SYM{i:03d}" for i in range(105)]
+    result = adapter.fetch_bulk_daily_bars(
+        symbols, date(2026, 12, 15), date(2026, 12, 15)
+    )
+
+    assert len(calls) == 3  # batch1 page1, batch1 page2, batch2 page1
+    assert len(calls[0]["params"]["symbols"].split(",")) == 100
+    assert len(calls[2]["params"]["symbols"].split(",")) == 5
+    assert calls[0]["params"]["feed"] == "sip"
+    assert calls[0]["params"]["adjustment"] == "split"
+    assert calls[0]["params"]["timeframe"] == "1Day"
+    end_dt = datetime.fromisoformat(calls[0]["params"]["end"].replace("Z", "+00:00"))
+    assert end_dt <= fixed_now.replace(microsecond=0)
+    assert (fixed_now - end_dt).total_seconds() >= 15 * 60
+    assert result.batches_attempted == 2
+    assert result.pages_fetched == 3
+    assert len(result.bars) == 3
+
+
+def test_bulk_adapter_rejects_missing_consolidated_entitlement(monkeypatch):
+    adapter = market_data.BulkMarketDataAdapter(
+        api_key="bulk-key",
+        api_secret="bulk-secret",
+        base_url="https://bulk.example",
+    )
+
+    def forbidden(*_args, **_kwargs):
+        raise market_data.MarketDataForbiddenError(
+            "bulk request was rejected (HTTP 403).",
+            status_code=403,
+        )
+
+    monkeypatch.setattr(market_data, "_get_json", forbidden)
+
+    with pytest.raises(market_data.MarketDataEntitlementError):
+        adapter.fetch_bulk_daily_bars(
+            ["AAPL", "MSFT"], date(2026, 12, 15), date(2026, 12, 15)
+        )
+
+
+def test_bulk_adapter_isolates_invalid_symbol_without_failing_batch(monkeypatch):
+    adapter = market_data.BulkMarketDataAdapter(
+        api_key="bulk-key",
+        api_secret="bulk-secret",
+        base_url="https://bulk.example",
+    )
+
+    def fake_request(_url, *, params=None, **_kwargs):
+        syms = (params or {}).get("symbols", "").split(",")
+        if "BADSYM" in syms:
+            raise market_data.MarketDataInvalidSymbolError("invalid symbol: BADSYM")
+        return {
+            "bars": {
+                s: [
+                    {
+                        "t": "2026-12-15T05:00:00Z",
+                        "o": 50.0,
+                        "h": 51.0,
+                        "l": 49.0,
+                        "c": 50.5,
+                        "v": 500,
+                    }
+                ]
+                for s in syms
+            },
+            "next_page_token": None,
+        }
+
+    monkeypatch.setattr(market_data, "_get_json", fake_request)
+
+    result = adapter.fetch_bulk_daily_bars(
+        ["BRK.B", "BADSYM", "SPY", "TSM"], date(2026, 12, 15), date(2026, 12, 15)
+    )
+
+    returned_tickers = sorted(b.ticker for b in result.bars)
+    assert returned_tickers == ["BRK.B", "SPY", "TSM"]
+    assert result.failed_symbols == {"BADSYM"}
+    assert result.batches_attempted == 5
+    assert result.requests_made == 5
+
+
+def test_bulk_adapter_maps_provider_symbol_variants_and_ignores_unknowns(monkeypatch):
+    adapter = market_data.BulkMarketDataAdapter(
+        api_key="key-sentinel",
+        api_secret="secret-sentinel",
+        base_url="https://bulk.example",
+    )
+
+    def fake_request(_url, *, params=None, **_kwargs):
+        return {
+            "bars": {
+                "BRK/B": [
+                    {
+                        "t": "2026-12-15T05:00:00Z",
+                        "o": 10,
+                        "h": 11,
+                        "l": 9,
+                        "c": 10.5,
+                        "v": 100,
+                    }
+                ],
+                "UNKNOWN": [],
+            }
+        }
+
+    monkeypatch.setattr(market_data, "_get_json", fake_request)
+    result = adapter.fetch_bulk_daily_bars(
+        ["BRK.B"], date(2026, 12, 15), date(2026, 12, 15)
+    )
+
+    assert [bar.ticker for bar in result.bars] == ["BRK.B"]
+
+
+def test_bulk_adapter_streams_pages_without_retaining_all_bars(monkeypatch):
+    adapter = market_data.BulkMarketDataAdapter(
+        api_key="key-sentinel",
+        api_secret="secret-sentinel",
+        base_url="https://bulk.example",
+    )
+    streamed = []
+    monkeypatch.setattr(
+        market_data,
+        "_get_json",
+        lambda *_args, **_kwargs: {
+            "bars": {
+                "AAPL": [{
+                    "t": "2026-12-15T05:00:00Z",
+                    "o": 10,
+                    "h": 11,
+                    "l": 9,
+                    "c": 10.5,
+                    "v": 100,
+                }]
+            }
+        },
+    )
+
+    result = adapter.fetch_bulk_daily_bars(
+        ["AAPL"],
+        date(2026, 12, 15),
+        date(2026, 12, 15),
+        on_bars=streamed.extend,
+    )
+
+    assert result.bars == []
+    assert len(streamed) == 1
+    assert result.requests_made == 1
+
+
+def test_rate_controller_remembers_rejected_source_without_retry(monkeypatch):
+    controller = market_data.SourceRateController(min_interval_seconds=0.0)
+    calls = []
+
+    class Resp403:
+        status_code = 403
+        headers = {}
+
+    def fake_get(*_args, **_kwargs):
+        calls.append(1)
+        return Resp403()
+
+    monkeypatch.setattr(market_data.httpx, "get", fake_get)
+    for _ in range(2):
+        with pytest.raises(market_data.MarketDataForbiddenError):
+            controller.get_json("https://history.example/path", source="history")
+
+    assert controller.is_rejected("history")
+    assert len(calls) == 1
+
+
+def test_bulk_entitlement_errors_never_expose_credentials(monkeypatch):
+    key = "key-sentinel"
+    secret = "secret-sentinel"
+    adapter = market_data.BulkMarketDataAdapter(
+        api_key=key,
+        api_secret=secret,
+        base_url="https://bulk.example",
+    )
+
+    def forbidden(*_args, **_kwargs):
+        raise market_data.MarketDataForbiddenError(
+            "bulk request was rejected (HTTP 403).",
+            status_code=403,
+        )
+
+    monkeypatch.setattr(market_data, "_get_json", forbidden)
+    with pytest.raises(market_data.MarketDataEntitlementError) as error:
+        adapter.fetch_bulk_daily_bars(
+            ["AAPL"], date(2026, 12, 15), date(2026, 12, 15)
+        )
+
+    assert key not in str(error.value)
+    assert secret not in str(error.value)
+
+
+def test_bulk_unauthorized_credentials_are_not_misreported_as_entitlement(monkeypatch):
+    adapter = market_data.BulkMarketDataAdapter(
+        api_key="key-sentinel",
+        api_secret="secret-sentinel",
+        base_url="https://bulk.example",
+    )
+
+    def unauthorized(*_args, **_kwargs):
+        raise market_data.MarketDataForbiddenError(
+            "bulk request was rejected (HTTP 401).",
+            status_code=401,
+        )
+
+    monkeypatch.setattr(market_data, "_get_json", unauthorized)
+    with pytest.raises(market_data.MarketDataForbiddenError) as error:
+        adapter.fetch_bulk_daily_bars(
+            ["AAPL"], date(2026, 12, 15), date(2026, 12, 15)
+        )
+
+    assert not isinstance(error.value, market_data.MarketDataEntitlementError)
+
+
+def test_grouped_daily_bars_maps_dotted_tickers_and_filters_unknown(monkeypatch):
+    adapter = market_data.HistoricalFallbackMarketDataAdapter(
+        api_key="test-key",
+        base_url="https://fallback.example/v2/aggs",
+    )
+    captured = {}
+
+    def fake_get_json(url, *, headers=None, params=None, **_kwargs):
+        captured["url"] = url
+        captured["headers"] = headers
+        captured["params"] = params
+        return {
+            "results": [
+                {"T": "BRK.B", "o": 400, "h": 405, "l": 398, "c": 403, "v": 10000, "t": 1797382800000},
+                {"T": "AAPL", "o": 200, "h": 202, "l": 199, "c": 201, "v": 50000, "t": 1797382800000},
+                {"T": "UNKNOWN", "o": 10, "h": 11, "l": 9, "c": 10.5, "v": 100},
+            ]
+        }
+
+    monkeypatch.setattr(market_data, "_get_json", fake_get_json)
+
+    bars = adapter.fetch_grouped_daily_bars(
+        date(2026, 12, 15),
+        known_tickers={"AAPL", "BRK.B"},
+    )
+
+    assert captured["url"] == (
+        "https://fallback.example/v2/aggs/grouped/locale/us/market/stocks/2026-12-15"
+    )
+    assert captured["params"] == {"adjusted": "true"}
+    assert sorted(b.ticker for b in bars) == ["AAPL", "BRK.B"]
+    assert {b.date for b in bars} == {date(2026, 12, 15)}
+
+
+def test_rate_controller_respects_retry_after_and_trips_circuit_breaker(monkeypatch):
+    sleeps = []
+    monkeypatch.setattr(market_data.time, "sleep", lambda s: sleeps.append(s))
+
+    controller = market_data.SourceRateController(
+        min_interval_seconds=0.0,
+        max_retries=1,
+        base_backoff_seconds=1.0,
+        max_backoff_seconds=10.0,
+        circuit_breaker_threshold=2,
+    )
+
+    class Resp429:
+        status_code = 429
+        headers = {"Retry-After": "3"}
+
+        @staticmethod
+        def json():
+            return {"error": "rate limit"}
+
+    http_calls = 0
+
+    def fake_get(*_args, **_kwargs):
+        nonlocal http_calls
+        http_calls += 1
+        return Resp429()
+
+    monkeypatch.setattr(market_data.httpx, "get", fake_get)
+
+    with pytest.raises(market_data.MarketDataRateLimitError):
+        controller.get_json("https://history.example/x", source="history")
+    assert any(s >= 3.0 for s in sleeps)
+    assert http_calls == 2  # initial + 1 retry
+
+    # The second 429 response trips the circuit breaker for this run.
+    with pytest.raises(market_data.MarketDataRateLimitError):
+        controller.get_json("https://history.example/x", source="history")
+    assert controller.is_open("history")
+
+    # Subsequent calls short-circuit with zero HTTP requests
+    calls_before = http_calls
+    with pytest.raises(market_data.MarketDataRateLimitError):
+        controller.get_json("https://history.example/x", source="history")
+    assert http_calls == calls_before
+
+
+def test_rate_controller_respects_retry_after_on_server_errors(monkeypatch):
+    sleeps = []
+    monkeypatch.setattr(market_data.time, "sleep", lambda seconds: sleeps.append(seconds))
+    controller = market_data.SourceRateController(
+        min_interval_seconds=0.0,
+        max_retries=1,
+        max_backoff_seconds=10.0,
+        jitter_seconds=0.0,
+    )
+
+    class Resp503:
+        status_code = 503
+        headers = {"Retry-After": "4"}
+
+    monkeypatch.setattr(market_data.httpx, "get", lambda *_args, **_kwargs: Resp503())
+
+    with pytest.raises(market_data.MarketDataServerError):
+        controller.get_json("https://history.example/path", source="history")
+
+    assert sleeps == [4.0]
+
+
+def test_rate_controller_does_not_rapidly_retry_403(monkeypatch):
+    sleeps = []
+    monkeypatch.setattr(market_data.time, "sleep", lambda s: sleeps.append(s))
+    controller = market_data.SourceRateController(
+        min_interval_seconds=0.0,
+        max_retries=3,
+    )
+
+    class Resp403:
+        status_code = 403
+        headers = {}
+
+    http_calls = 0
+
+    def fake_get(*_args, **_kwargs):
+        nonlocal http_calls
+        http_calls += 1
+        return Resp403()
+
+    monkeypatch.setattr(market_data.httpx, "get", fake_get)
+
+    with pytest.raises(market_data.MarketDataForbiddenError):
+        controller.get_json("https://fallback.example/x", source="history_fallback")
+
+    assert http_calls == 1
+    assert sleeps == []
+
+
+def test_verification_http_200_rate_limit_payload_raises_rate_limit_error(monkeypatch):
+    adapter = market_data.VerificationMarketDataAdapter(
+        "test-key",
+        "https://verification.example/query",
+    )
+    monkeypatch.setattr(
+        market_data,
+        "_get_json",
+        lambda *_args, **_kwargs: {
+            "Note": "Thank you for using this API! Our standard API call frequency is 25 requests per day."
+        },
+    )
+
+    with pytest.raises(market_data.MarketDataRateLimitError):
+        adapter.fetch_daily_bars("AAPL", date(2026, 12, 1), date(2026, 12, 15))
+
+
+def test_missing_bulk_credentials_fall_through_to_existing_sources(monkeypatch):
+    def settings_without_bulk():
+        return _settings()
+
+    monkeypatch.setattr(market_data, "get_settings", settings_without_bulk)
+    adapter = market_data.LiveMarketDataAdapter()
+    assert adapter._bulk is None
+    assert adapter.is_bulk_configured is False
+
+
+def test_partial_bulk_credentials_are_not_reported_as_configured(monkeypatch):
+    settings = _settings()
+    settings.market_data_bulk_api_key = "key-sentinel"
+    monkeypatch.setattr(market_data, "get_settings", lambda: settings)
+
+    adapter = market_data.LiveMarketDataAdapter()
+
+    assert adapter._bulk is None
+    assert adapter.is_bulk_configured is False

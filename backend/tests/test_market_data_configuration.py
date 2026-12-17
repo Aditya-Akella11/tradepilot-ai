@@ -39,6 +39,54 @@ def test_neutral_market_data_environment_variables_are_loaded(monkeypatch):
         assert getattr(settings, field) == value
 
 
+def test_bulk_configuration_uses_neutral_environment_names(monkeypatch):
+    values = {
+        "MARKET_DATA_BULK_API_KEY": "key-sentinel",
+        "MARKET_DATA_BULK_API_SECRET": "secret-sentinel",
+        "MARKET_DATA_BULK_BASE_URL": "https://bulk.example",
+    }
+    for name, value in values.items():
+        monkeypatch.setenv(name, value)
+
+    settings = Settings(_env_file=None)
+
+    assert settings.market_data_bulk_api_key == values["MARKET_DATA_BULK_API_KEY"]
+    assert settings.market_data_bulk_api_secret == values["MARKET_DATA_BULK_API_SECRET"]
+    assert settings.market_data_bulk_base_url == values["MARKET_DATA_BULK_BASE_URL"]
+
+
+def test_rate_limit_circuit_breaker_threshold_is_configurable(monkeypatch):
+    monkeypatch.setenv("MARKET_DATA_CIRCUIT_BREAKER_THRESHOLD", "3")
+
+    settings = Settings(_env_file=None)
+
+    assert settings.market_data_circuit_breaker_threshold == 3
+
+
+def test_health_reports_bulk_configuration_without_secret_values(monkeypatch):
+    from app import main
+
+    key = "key-sentinel"
+    secret = "secret-sentinel"
+    monkeypatch.setattr(
+        main,
+        "settings",
+        Settings(
+            _env_file=None,
+            market_data_bulk_api_key=key,
+            market_data_bulk_api_secret=secret,
+            market_data_bulk_base_url="https://bulk.example",
+        ),
+    )
+
+    result = main.health()
+    rendered = str(result)
+
+    assert result["market_data_sources"]["bulk"] is True
+    assert key not in rendered
+    assert secret not in rendered
+
+
 @pytest.mark.parametrize("missing_field", MARKET_DATA_FIELDS)
 def test_production_rejects_missing_market_data_configuration(missing_field):
     values = MARKET_DATA_FIELDS.copy()

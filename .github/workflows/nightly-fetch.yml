@@ -4,6 +4,17 @@ on:
   schedule:
     - cron: '30 23 * * 1-5'
   workflow_dispatch:
+    inputs:
+      grouped_date_limit:
+        description: Maximum grouped dates to process in this run
+        required: false
+        default: '10'
+        type: choice
+        options:
+          - '3'
+          - '10'
+          - '25'
+          - '50'
 
 permissions:
   contents: read
@@ -11,6 +22,7 @@ permissions:
 jobs:
   fetch-daily:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -35,4 +47,5 @@ jobs:
           MARKET_DATA_HISTORY_FALLBACK_BASE_URL: ${{ secrets.MARKET_DATA_HISTORY_FALLBACK_BASE_URL }}
           MARKET_DATA_VERIFICATION_API_KEY: ${{ secrets.MARKET_DATA_VERIFICATION_API_KEY }}
           MARKET_DATA_VERIFICATION_BASE_URL: ${{ secrets.MARKET_DATA_VERIFICATION_BASE_URL }}
-        run: python -m scripts.fetch_daily
+          GROUPED_DATE_LIMIT: ${{ inputs.grouped_date_limit || '10' }}
+        run: python -m scripts.fetch_daily --grouped-date-limit "$GROUPED_DATE_LIMIT"

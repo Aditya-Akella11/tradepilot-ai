@@ -9,3 +9,5 @@ def test_s_and_p_500_components_are_in_seed_universe():
 
 def test_seed_universe_deduplicates_s_and_p_500_overlap():
     assert len(UNIVERSE) == len(set(UNIVERSE))
+    assert {"SN", "RKT", "LNG", "ROIV"}.issubset(UNIVERSE)
+    assert not {"EA", "WBD", "TECH", "AES"}.intersection(UNIVERSE)

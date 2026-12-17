@@ -14,6 +14,7 @@ import {
   PriceStance,
   ScreenerResponse,
   SimulatorResult,
+  StockCatalogEntry,
   StockDetail,
   StockSummary,
   WatchlistItem,
@@ -35,6 +36,11 @@ export class MarketService {
     expiresAt: number;
   } | null = null;
   private stockCatalogRequest: Promise<StockSummary[]> | null = null;
+  private tickerCatalogCache: {
+    data: StockCatalogEntry[];
+    expiresAt: number;
+  } | null = null;
+  private tickerCatalogRequest: Promise<StockCatalogEntry[]> | null = null;
   private readonly stockDetailCache = new Map<
     string,
     { data: StockDetail; expiresAt: number }
@@ -53,6 +59,28 @@ export class MarketService {
     );
     this.overview.set(data);
     return data;
+  }
+
+  async loadTickerCatalog(): Promise<StockCatalogEntry[]> {
+    if (this.tickerCatalogCache && this.tickerCatalogCache.expiresAt > Date.now()) {
+      return this.tickerCatalogCache.data;
+    }
+    if (this.tickerCatalogRequest) return this.tickerCatalogRequest;
+    const request = firstValueFrom(
+      this.http.get<StockCatalogEntry[]>(`${environment.apiUrl}/api/market/tickers`)
+    )
+      .then((data) => {
+        this.tickerCatalogCache = {
+          data,
+          expiresAt: Date.now() + STOCK_RESPONSE_CACHE_TTL_MS,
+        };
+        return data;
+      })
+      .finally(() => {
+        this.tickerCatalogRequest = null;
+      });
+    this.tickerCatalogRequest = request;
+    return request;
   }
 
   async searchStocks(query = ''): Promise<StockSummary[]> {

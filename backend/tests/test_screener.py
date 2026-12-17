@@ -3,6 +3,8 @@ from datetime import date, timedelta
 from sqlalchemy import delete, func, select
 
 from app.models import ApiFetchLog, PriceBarDaily, SignalSnapshot, StockProfile
+from app.services import screener_service
+from app.services.read_cache import market_read_cache
 
 
 def _signup(client):
@@ -251,3 +253,42 @@ def test_screener_returns_derived_values_and_makes_no_provider_calls(
     assert result["sectors"] == [
         "Consumer Staples", "Healthcare", "Industrials", "Technology"
     ]
+
+
+def test_screener_reuses_base_summaries_across_filter_changes(
+    db_session_factory, monkeypatch
+):
+    _seed_screener_stocks(db_session_factory)
+    market_read_cache.clear()
+    original_loader = screener_service._load_bars_for_tickers
+    calls = []
+
+    def counting_loader(db, tickers):
+        calls.append(tuple(tickers))
+        return original_loader(db, tickers)
+
+    monkeypatch.setattr(screener_service, "_load_bars_for_tickers", counting_loader)
+    arguments = {
+        "signal": None,
+        "trend_bias": set(),
+        "risk_levels": set(),
+        "sector": None,
+        "min_market_cap": None,
+        "max_market_cap": None,
+        "rsi_min": None,
+        "rsi_max": None,
+        "trend_position": None,
+        "q": "",
+        "sort": "ticker",
+        "direction": "asc",
+        "page": 1,
+        "page_size": 100,
+    }
+
+    with db_session_factory() as db:
+        screener_service.get_stock_screener(db, **arguments)
+        screener_service.get_stock_screener(
+            db, **{**arguments, "sector": "Technology"}
+        )
+
+    assert len(calls) == 1

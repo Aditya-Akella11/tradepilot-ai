@@ -232,6 +232,12 @@ class StockSummaryOut(BaseModel):
     latest_bar_date: date
 
 
+class StockCatalogEntryOut(BaseModel):
+    ticker: str
+    name: str
+    sector: str
+
+
 class ScreenerStockOut(StockSummaryOut):
     score: int
     rsi: float

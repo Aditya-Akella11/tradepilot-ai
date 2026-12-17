@@ -141,6 +141,12 @@ export interface StockSummary {
   latest_bar_date: string;
 }
 
+export interface StockCatalogEntry {
+  ticker: string;
+  name: string;
+  sector: string;
+}
+
 export interface ScreenerStock extends StockSummary {
   score: number;
   rsi: number;

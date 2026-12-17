@@ -64,6 +64,10 @@ class Settings(BaseSettings):
     history_start_date: date = date(2023, 1, 1)
 
     # Market-data credentials and endpoints are private runtime configuration.
+    market_data_bulk_api_key: str = ""
+    market_data_bulk_api_secret: str = ""
+    market_data_bulk_base_url: str = ""
+    market_data_circuit_breaker_threshold: int = 2
     market_data_primary_api_key: str = ""
     market_data_primary_base_url: str = ""
     market_data_primary_auth_header: str = ""
@@ -140,7 +144,10 @@ def validate_production_settings(settings: Settings) -> None:
         if not str(getattr(settings, field_name) or "").strip()
     ]
     invalid_urls = []
-    for field_name, env_name in required_market_data:
+    for field_name, env_name in (
+        *required_market_data,
+        ("market_data_bulk_base_url", "MARKET_DATA_BULK_BASE_URL"),
+    ):
         if not field_name.endswith("_base_url"):
             continue
         value = str(getattr(settings, field_name) or "").strip()

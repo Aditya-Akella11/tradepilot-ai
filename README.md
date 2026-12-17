@@ -29,6 +29,10 @@ store missing data for that ticker without refreshing the entire catalog.
 Intraday quotes are short-lived and are not stored as daily history.
 The app's current date follows America/New_York; test environments may
 pin it to a fixed date for reproducible results.
+Overview, Screener, and Fundamentals results use a bounded, short-lived
+server cache keyed to stored-data coverage. Ticker search uses a profile-only
+catalog or filters profiles before loading matching summaries, avoiding
+full-universe bar transfers on each page visit.
 
 Accounts are isolated from one another. Passwords are stored as one-way
 hashes, and account-specific portfolio and watchlist information is not
@@ -95,3 +99,64 @@ data only and do not call a live source or load full price history.
 
 Fundamentals are for education only, not financial advice or a personal
 recommendation.
+
+## Scheduled data refresh and recovery
+
+The nightly price workflow targets the latest completed trading day. It first
+requests grouped whole-market daily bars, then uses the optional multi-symbol
+source for remaining target-date gaps, and individual history and verification
+requests only for final gaps. Grouped requests are capped at 10 dates per run,
+with the target date first and historical dates newest-first. The date cursor
+is stored in PostgreSQL so manual reruns continue deferred history. Optional
+multi-symbol requests use batches of at most 100 symbols. Stored bars use
+split-adjusted prices consistently across these sources. Missing optional
+source credentials fall through without blocking the grouped source.
+
+Requests are paced independently by source. Transient rate limits and server
+errors receive bounded backoff with jitter, and a source that repeatedly
+returns a rate limit is stopped for that run. By default, the circuit breaker
+opens after two consecutive rate-limit responses; retry waits are bounded to
+30 seconds with jitter. Shorter `Retry-After` values extend the wait; longer
+server-specified waits stop that source for the run. The job reports per-source
+attempts, outcomes, and final coverage, and
+exits unsuccessfully if any known ticker is not current through the target
+day. Gap filling starts with tickers
+with no bars, then the stalest stored dates, and uses a persisted cursor to
+rotate ties across manual retries. Current tickers are not requested again.
+Minimum request intervals are 0.35 seconds for optional bulk, 1.2 seconds for
+history, 12.5 seconds for history fallback, 60 seconds for verification, and
+1.1 seconds for the primary source.
+
+To recover an incomplete nightly run, inspect its incomplete ticker and source
+summary, correct unavailable data configuration in the backend environment or
+repository Actions secrets, then rerun **Nightly price fetch** with
+`workflow_dispatch`. The grouped-date limit can be increased for a bounded
+historical recovery batch, or passed locally as
+`python -m scripts.fetch_daily --grouped-date-limit 25` (allowed range: 1-100).
+The rerun resumes
+from PostgreSQL coverage and the stored grouped-date cursor; it does not restart
+the full universe from its alphabetical beginning. Current-day coverage must
+be complete for a successful nightly run; any deferred historical dates are
+reported separately.
+
+The weekly Fundamentals workflow fetches metrics only for existing profiles.
+Missing fundamentals are processed first, followed by the oldest refresh time
+and ticker; fresh rows within seven days are skipped unless a forced refresh is
+requested. The normal refresh makes one metrics request per eligible profile.
+`--limit` processes only the highest-priority eligible rows. Every run reports
+database-backed before/after coverage; the scheduled full refresh exits
+unsuccessfully while missing or stale rows remain, while a successful scoped
+`--limit` or `--ticker` run reports any remaining global work for the next run.
+
+For manual Fundamentals recovery, run **Weekly Fundamentals** with
+`workflow_dispatch`, or from `backend` run:
+
+```bash
+python -m scripts.refresh_fundamentals
+```
+
+The next run naturally resumes with missing and stalest rows. Use
+`--limit N` for a bounded recovery batch, `--ticker SYMBOL` for one profile,
+or `--force` to refresh fresh rows intentionally. Verify that final coverage
+has no remaining missing or stale fundamentals before considering recovery
+complete.

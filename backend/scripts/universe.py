@@ -23,25 +23,25 @@ NASDAQ_100 = [
     "AAPL", "ABNB", "ADI", "ADP", "ADSK", "AEP", "AMAT", "AMD", "AMGN", "AMZN",
     "APP", "ARM", "ASML", "AVGO", "AXON", "AZN", "BIIB", "BKNG", "BKR", "CDNS",
     "CDW", "CEG", "CPRT", "CRWD", "CSCO", "CSX", "CTAS", "CTSH", "DASH", "DDOG",
-    "DXCM", "EA", "EXC", "FAST", "FANG", "FTNT", "GEHC", "GFS", "GILD", "GOOG",
+    "DXCM", "EXC", "FAST", "FANG", "FTNT", "GEHC", "GFS", "GILD", "GOOG",
     "GOOGL", "HON", "IDXX", "INTC", "INTU", "ISRG", "KDP", "KHC", "LIN", "LRCX",
     "LULU", "MAR", "MDB", "MDLZ", "MELI", "META", "MNST", "MRVL", "MSFT", "MSTR",
     "MU", "NFLX", "NVDA", "NXPI", "ODFL", "ON", "ORLY", "PANW", "PAYX", "PCAR",
     "PDD", "PEP", "PLTR", "PYPL", "QCOM", "REGN", "ROP", "ROST", "SBUX", "SMCI",
-    "SNPS", "TEAM", "TMUS", "TSLA", "TXN", "TTD", "VRSK", "VRTX", "WBD", "WDAY",
+    "SNPS", "TEAM", "TMUS", "TSLA", "TXN", "TTD", "VRSK", "VRTX", "WDAY",
     "XEL", "ZS",
 ]
 
 # S&P 500 component stock symbols (503 share classes across 500 companies).
 # Source: https://en.wikipedia.org/wiki/List_of_S%26P_500_companies
 SP_500 = [
-    "MMM", "AOS", "ABT", "ABBV", "ACN", "ADBE", "AMD", "AES", "AFL", "A",
+    "MMM", "AOS", "ABT", "ABBV", "ACN", "ADBE", "AMD", "SN", "AFL", "A",
     "APD", "ABNB", "AKAM", "ALB", "ARE", "ALGN", "ALLE", "LNT", "ALL", "GOOGL",
     "GOOG", "MO", "AMZN", "AMCR", "AEE", "AEP", "AXP", "AIG", "AMT", "AWK",
     "AMP", "AME", "AMGN", "APH", "ADI", "AON", "APA", "APO", "AAPL", "AMAT",
     "APP", "APTV", "ACGL", "ADM", "ARES", "ANET", "AJG", "AIZ", "T", "ATO",
     "ADSK", "ADP", "AZO", "AVY", "AXON", "BKR", "BALL", "BAC", "BAX", "BDX",
-    "BRK.B", "BBY", "TECH", "BIIB", "BLK", "BX", "XYZ", "BE", "BNY", "BA",
+    "BRK.B", "BBY", "RKT", "BIIB", "BLK", "BX", "XYZ", "BE", "BNY", "BA",
     "BKNG", "BSX", "BMY", "AVGO", "BR", "BRO", "BF.B", "BG", "BXP", "CHRW",
     "CDNS", "CPT", "COF", "CAH", "CCL", "CARR", "CVNA", "CASY", "CAT", "CBOE",
     "CBRE", "CDW", "COR", "CNC", "CNP", "CF", "CRL", "SCHW", "CHTR", "CVX",
@@ -100,4 +100,10 @@ def _dedupe(lists: list[list[str]]) -> list[str]:
     return out
 
 
-UNIVERSE: list[str] = _dedupe([ORIGINAL_12, DOW_30, NASDAQ_100, SP_500])
+# Announced S&P 500 additions effective 2026-12-21; ARE/MOS remain listed
+# companies, so they stay in the broader TradePilot universe.
+RECENT_ADDITIONS = ["LNG", "ROIV"]
+
+UNIVERSE: list[str] = _dedupe(
+    [ORIGINAL_12, DOW_30, NASDAQ_100, SP_500, RECENT_ADDITIONS]
+)

@@ -3,7 +3,7 @@ import { Component, OnDestroy, OnInit, computed, inject, signal } from '@angular
 import { FormsModule } from '@angular/forms';
 import { MatIconModule } from '@angular/material/icon';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
-import { IntradayCandlePoint, PriceStance, StockDetail, StockSummary, Timeframe } from '../../core/models/api.models';
+import { IntradayCandlePoint, PriceStance, StockCatalogEntry, StockDetail, Timeframe } from '../../core/models/api.models';
 import { MarketService } from '../../core/services/market.service';
 import {
   IndicatorLightweightChartComponent,
@@ -40,7 +40,7 @@ export class StockAnalysisPageComponent implements OnInit, OnDestroy {
   readonly Math = Math;
 
   readonly timeframes: Timeframe[] = ['1D', '5D', '1M', '3M', '6M', 'YTD', '1Y', '5Y', 'ALL'];
-  readonly allStocks = signal<StockSummary[]>([]);
+  readonly allStocks = signal<StockCatalogEntry[]>([]);
   readonly detail = signal<StockDetail | null>(null);
   readonly loading = signal(true);
   readonly loadingTicker = signal('AAPL');
@@ -179,7 +179,7 @@ export class StockAnalysisPageComponent implements OnInit, OnDestroy {
       void this.loadStock(ticker);
     });
 
-    const stocksRequest = this.market.searchStocks('').then((list) => {
+    const stocksRequest = this.market.loadTickerCatalog().then((list) => {
       this.allStocks.set(list);
     });
     const watchlistRequest = this.market.loadWatchlist();

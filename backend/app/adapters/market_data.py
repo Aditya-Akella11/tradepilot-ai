@@ -1,12 +1,33 @@
 """Role-based market-data adapters using private runtime configuration."""
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time as dt_time, timedelta, timezone
+from email.utils import parsedate_to_datetime
 import math
+import random
+import time as time_module
+from zoneinfo import ZoneInfo
 
 import httpx
 
 from app.config import get_settings
+
+# Export `time` module alias for tests patching `market_data.time.sleep`
+time = time_module
+
+BULK_MAX_SYMBOLS_PER_BATCH = 100
+BULK_END_LAG_MINUTES = 16
+BULK_ADJUSTMENT_CONVENTION = "split"
+MARKET_TIMEZONE = ZoneInfo("America/New_York")
+
+DEFAULT_SOURCE_MIN_INTERVALS: dict[str, float] = {
+    "bulk": 0.35,
+    "history": 1.2,
+    "history_fallback": 12.5,
+    "verification": 60.0,
+    "primary": 1.1,
+}
 
 TICKER_UNIVERSE: list[str] = [
     "AAPL", "NVDA", "MSFT", "TSLA", "AMZN", "GOOGL",
@@ -35,6 +56,48 @@ class MarketDataConfigurationError(Exception):
 
 class MarketDataRequestError(Exception):
     """Raised when a market-data request fails (HTTP error / bad payload)."""
+
+
+class MarketDataRateLimitError(MarketDataRequestError):
+    """Raised when a source returns HTTP 429 or a rate-limit payload."""
+
+    def __init__(self, message: str, *, retry_after: float | None = None):
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+class MarketDataForbiddenError(MarketDataRequestError):
+    """Raised when a source rejects a request with HTTP 401 or 403."""
+
+    def __init__(self, message: str, *, status_code: int | None = None):
+        super().__init__(message)
+        self.status_code = status_code
+
+
+
+class MarketDataEntitlementError(MarketDataForbiddenError):
+    """Raised when consolidated feed entitlement is unavailable on the plan."""
+
+
+class MarketDataInvalidSymbolError(MarketDataRequestError):
+    """Raised when a batch or symbol request is rejected with HTTP 400/422."""
+
+
+class MarketDataServerError(MarketDataRequestError):
+    """Raised when a source returns HTTP 5xx or a transport error."""
+
+
+class MarketDataSourcesUnavailableError(MarketDataRequestError):
+    """Raised when every configured history source is rejected or rate limited."""
+
+
+@dataclass
+class BulkFetchResult:
+    bars: list["DailyBarData"] = field(default_factory=list)
+    batches_attempted: int = 0
+    requests_made: int = 0
+    pages_fetched: int = 0
+    failed_symbols: set[str] = field(default_factory=set)
 
 
 @dataclass
@@ -186,20 +249,249 @@ def _url(base_url: str, path: str = "") -> str:
     return f"{base_url.rstrip('/')}/{path.lstrip('/')}" if path else base_url.rstrip("/")
 
 
-def _get_json(url: str, *, headers: dict | None = None, params: dict | None = None,
-              source: str = "market data") -> object:
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _parse_retry_after(header_value: str | None) -> float | None:
+    if not header_value:
+        return None
+    raw = str(header_value).strip()
+    if not raw:
+        return None
+    try:
+        seconds = float(raw)
+        return max(0.0, seconds) if math.isfinite(seconds) else None
+    except ValueError:
+        pass
+    try:
+        dt = parsedate_to_datetime(raw)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        delta = (dt - _utcnow()).total_seconds()
+        return max(0.0, delta)
+    except (TypeError, ValueError):
+        return None
+
+
+class SourceRateController:
+    """Per-source pacing, bounded exponential backoff, and circuit breaker."""
+
+    def __init__(
+        self,
+        *,
+        min_interval_seconds: float | None = None,
+        min_intervals: dict[str, float] | None = None,
+        max_retries: int = 2,
+        base_backoff_seconds: float = 1.5,
+        max_backoff_seconds: float = 30.0,
+        jitter_seconds: float = 0.25,
+        circuit_breaker_threshold: int = 2,
+    ):
+        self._default_interval = min_interval_seconds
+        self._min_intervals = dict(DEFAULT_SOURCE_MIN_INTERVALS)
+        if min_intervals:
+            self._min_intervals.update(min_intervals)
+        self.max_retries = max(0, max_retries)
+        self.base_backoff_seconds = base_backoff_seconds
+        self.max_backoff_seconds = max_backoff_seconds
+        self.jitter_seconds = jitter_seconds
+        self.circuit_breaker_threshold = max(1, circuit_breaker_threshold)
+
+        self._last_request_at: dict[str, float] = {}
+        self._consecutive_rate_limits: dict[str, int] = {}
+        self._open_sources: set[str] = set()
+        self._rejected_sources: set[str] = set()
+        self._unavailable_sources: set[str] = set()
+        self._request_counts: dict[str, int] = {}
+
+    def is_open(self, source: str) -> bool:
+        return source in self._open_sources
+
+    def trip(self, source: str) -> None:
+        self._open_sources.add(source)
+
+    def is_rejected(self, source: str) -> bool:
+        return source in self._rejected_sources
+
+    def mark_rejected(self, source: str) -> None:
+        self._rejected_sources.add(source)
+
+    def is_unavailable(self, source: str) -> bool:
+        return source in self._unavailable_sources
+
+    def mark_unavailable(self, source: str) -> None:
+        self._unavailable_sources.add(source)
+
+    def request_count(self, source: str) -> int:
+        return self._request_counts.get(source, 0)
+
+    def reset_failures(self, source: str) -> None:
+        self._consecutive_rate_limits[source] = 0
+
+    def record_rate_limit(self, source: str) -> None:
+        count = self._consecutive_rate_limits.get(source, 0) + 1
+        self._consecutive_rate_limits[source] = count
+        if count >= self.circuit_breaker_threshold:
+            self._open_sources.add(source)
+
+    def _pace(self, source: str) -> None:
+        interval = (
+            self._default_interval
+            if self._default_interval is not None
+            else self._min_intervals.get(source, 0.0)
+        )
+        if interval <= 0:
+            self._last_request_at[source] = time.monotonic()
+            return
+        last = self._last_request_at.get(source)
+        if last is not None:
+            elapsed = time.monotonic() - last
+            if elapsed < interval:
+                time.sleep(interval - elapsed)
+        self._last_request_at[source] = time.monotonic()
+
+    def _compute_backoff(self, attempt: int, retry_after: float | None) -> float:
+        exp = self.base_backoff_seconds * (2 ** attempt)
+        jitter = random.uniform(0.0, self.jitter_seconds) if self.jitter_seconds > 0 else 0.0
+        delay = exp + jitter
+        if retry_after is not None:
+            delay = max(delay, retry_after)
+        return min(delay, self.max_backoff_seconds)
+
+    def get_json(
+        self,
+        url: str,
+        *,
+        headers: dict | None = None,
+        params: dict | None = None,
+        source: str = "market data",
+    ) -> object:
+        if self.is_open(source):
+            raise MarketDataRateLimitError(
+                f"{source} circuit breaker open after consecutive rate limits."
+            )
+        if self.is_rejected(source):
+            raise MarketDataForbiddenError(
+                f"{source} was rejected earlier in this run."
+            )
+        if self.is_unavailable(source):
+            raise MarketDataSourcesUnavailableError(
+                f"{source} is unavailable for the remainder of this run."
+            )
+
+        last_exc: MarketDataRequestError | None = None
+        for attempt in range(self.max_retries + 1):
+            self._pace(source)
+            self._request_counts[source] = self.request_count(source) + 1
+            try:
+                resp = httpx.get(url, headers=headers or {}, params=params or {}, timeout=30.0)
+            except httpx.HTTPError:
+                last_exc = MarketDataServerError(f"{source} request failed.")
+                if attempt < self.max_retries:
+                    time.sleep(self._compute_backoff(attempt, None))
+                    continue
+                raise last_exc from None
+
+            if resp.status_code in (401, 403):
+                # Do not rapidly retry 401/403 entitlement or rejected-request responses.
+                self.mark_rejected(source)
+                raise MarketDataForbiddenError(
+                    f"{source} request was rejected (HTTP {resp.status_code}).",
+                    status_code=resp.status_code,
+                )
+
+            if resp.status_code in (400, 422):
+                raise MarketDataInvalidSymbolError(
+                    f"{source} rejected request parameters (HTTP {resp.status_code})."
+                )
+
+            if resp.status_code == 429:
+                retry_after = _parse_retry_after(getattr(resp, "headers", {}).get("Retry-After"))
+                last_exc = MarketDataRateLimitError(
+                    f"{source} rate limit reached (HTTP 429). Try again later.",
+                    retry_after=retry_after,
+                )
+                if retry_after is not None and retry_after > self.max_backoff_seconds:
+                    self.trip(source)
+                    raise last_exc
+                self.record_rate_limit(source)
+                if self.is_open(source):
+                    raise last_exc
+                if attempt < self.max_retries:
+                    time.sleep(self._compute_backoff(attempt, retry_after))
+                    continue
+                raise last_exc
+
+            if resp.status_code >= 500:
+                retry_after = _parse_retry_after(
+                    getattr(resp, "headers", {}).get("Retry-After")
+                )
+                last_exc = MarketDataServerError(
+                    f"{source} returned HTTP {resp.status_code}."
+                )
+                if (
+                    retry_after is not None
+                    and retry_after > self.max_backoff_seconds
+                ):
+                    self.mark_unavailable(source)
+                    raise last_exc
+                if attempt < self.max_retries:
+                    time.sleep(self._compute_backoff(attempt, retry_after))
+                    continue
+                raise last_exc
+
+            if resp.status_code >= 400:
+                raise MarketDataRequestError(f"{source} returned HTTP {resp.status_code}.")
+
+            try:
+                payload = resp.json()
+            except ValueError as exc:
+                raise MarketDataRequestError(
+                    f"{source} returned a non-JSON response."
+                ) from exc
+
+            self.reset_failures(source)
+            return payload
+
+        if last_exc is not None:
+            raise last_exc
+        raise MarketDataRequestError(f"{source} request failed.")
+
+
+def _get_json(
+    url: str,
+    *,
+    headers: dict | None = None,
+    params: dict | None = None,
+    source: str = "market data",
+    rate_controller: SourceRateController | None = None,
+) -> object:
+    if rate_controller is not None:
+        return rate_controller.get_json(
+            url, headers=headers, params=params, source=source
+        )
     try:
         resp = httpx.get(url, headers=headers or {}, params=params or {}, timeout=30.0)
     except httpx.HTTPError:
-        raise MarketDataRequestError(f"{source} request failed.") from None
+        raise MarketDataServerError(f"{source} request failed.") from None
     if resp.status_code in (401, 403):
-        raise MarketDataRequestError(
-            f"{source} request was rejected (HTTP {resp.status_code})."
+        raise MarketDataForbiddenError(
+            f"{source} request was rejected (HTTP {resp.status_code}).",
+            status_code=resp.status_code,
+        )
+    if resp.status_code in (400, 422):
+        raise MarketDataInvalidSymbolError(
+            f"{source} rejected request parameters (HTTP {resp.status_code})."
         )
     if resp.status_code == 429:
-        raise MarketDataRequestError(
-            f"{source} rate limit reached (HTTP 429). Try again later."
+        retry_after = _parse_retry_after(getattr(resp, "headers", {}).get("Retry-After"))
+        raise MarketDataRateLimitError(
+            f"{source} rate limit reached (HTTP 429). Try again later.",
+            retry_after=retry_after,
         )
+    if resp.status_code >= 500:
+        raise MarketDataServerError(f"{source} returned HTTP {resp.status_code}.")
     if resp.status_code >= 400:
         raise MarketDataRequestError(f"{source} returned HTTP {resp.status_code}.")
     try:
@@ -235,18 +527,221 @@ class MarketDataAdapter(ABC):
         raise NotImplementedError
 
 
+class BulkMarketDataAdapter:
+    """Multi-symbol bulk source for historical daily bars.
+
+    Adjustment convention: uses ``adjustment="split"`` to match the split-adjusted
+    daily-bar series stored by the grouped and fallback history source.
+    Requests consolidated SIP feed only and enforces a >=15-minute historical lag.
+    """
+
+    name = "bulk"
+
+    def __init__(
+        self,
+        api_key: str,
+        api_secret: str,
+        base_url: str,
+        rate_controller: SourceRateController | None = None,
+    ):
+        if not all((api_key, api_secret, base_url)):
+            raise MarketDataConfigurationError(
+                "MARKET_DATA_BULK_API_KEY",
+                "MARKET_DATA_BULK_API_SECRET",
+                "MARKET_DATA_BULK_BASE_URL",
+            )
+        self._key = api_key
+        self._secret = api_secret
+        self.base_url = base_url
+        self._rate_controller = rate_controller
+
+    def _headers(self) -> dict[str, str]:
+        return {
+            "APCA-API-KEY-ID": self._key,
+            "APCA-API-SECRET-KEY": self._secret,
+        }
+
+    def _bars_url(self) -> str:
+        clean = self.base_url.rstrip("/")
+        if clean.endswith("/v2"):
+            return f"{clean}/stocks/bars"
+        return _url(clean, "v2/stocks/bars")
+
+    def _effective_end_iso(self, end_date: date) -> str:
+        safe_cutoff = (_utcnow() - timedelta(minutes=BULK_END_LAG_MINUTES)).replace(
+            microsecond=0
+        )
+        target_end = datetime.combine(end_date, dt_time(23, 59, 59), tzinfo=timezone.utc)
+        effective_end = min(target_end, safe_cutoff)
+        return effective_end.isoformat().replace("+00:00", "Z")
+
+    def _fetch_batch_all_pages(
+        self,
+        symbols: list[str],
+        start_iso: str,
+        end_iso: str,
+        result: BulkFetchResult,
+        on_bars: Callable[[list[DailyBarData]], None] | None = None,
+    ) -> None:
+        page_token: str | None = None
+        symbol_aliases: dict[str, str] = {}
+        for symbol in symbols:
+            normalized = symbol.strip().upper()
+            symbol_aliases[normalized] = normalized
+            if "." in normalized:
+                symbol_aliases[normalized.replace(".", "/")] = normalized
+                symbol_aliases[normalized.replace(".", "-")] = normalized
+        while True:
+            params: dict[str, object] = {
+                "symbols": ",".join(symbols),
+                "timeframe": "1Day",
+                "start": start_iso,
+                "end": end_iso,
+                "feed": "sip",
+                "adjustment": BULK_ADJUSTMENT_CONVENTION,
+                "limit": 10000,
+            }
+            if page_token:
+                params["page_token"] = page_token
+            requests_before = (
+                self._rate_controller.request_count(self.name)
+                if self._rate_controller is not None
+                else 0
+            )
+            try:
+                data = _get_json(
+                    self._bars_url(),
+                    headers=self._headers(),
+                    params=params,
+                    source=self.name,
+                    rate_controller=self._rate_controller,
+                )
+            except MarketDataForbiddenError as exc:
+                if exc.status_code == 403:
+                    raise MarketDataEntitlementError(
+                        "Bulk source consolidated feed is unavailable on the current plan."
+                    ) from exc
+                raise
+            finally:
+                result.requests_made += (
+                    self._rate_controller.request_count(self.name) - requests_before
+                    if self._rate_controller is not None
+                    else 1
+                )
+
+            result.pages_fetched += 1
+
+            bars_map = data.get("bars", {}) if isinstance(data, dict) else {}
+            page_bars: list[DailyBarData] = []
+            if isinstance(bars_map, dict):
+                for sym, rows in bars_map.items():
+                    norm_sym = str(sym).strip().upper()
+                    canonical_symbol = symbol_aliases.get(norm_sym)
+                    if canonical_symbol is None:
+                        continue
+                    for row in rows if isinstance(rows, list) else []:
+                        try:
+                            bar_date = datetime.fromisoformat(
+                                str(row["t"]).replace("Z", "+00:00")
+                            ).date()
+                            page_bars.append(
+                                DailyBarData(
+                                    ticker=canonical_symbol,
+                                    date=bar_date,
+                                    open=float(row["o"]),
+                                    high=float(row["h"]),
+                                    low=float(row["l"]),
+                                    close=float(row["c"]),
+                                    volume=int(row.get("v") or 0),
+                                )
+                            )
+                        except (KeyError, TypeError, ValueError):
+                            continue
+            if on_bars is None:
+                result.bars.extend(page_bars)
+            elif page_bars:
+                on_bars(page_bars)
+
+            next_token = data.get("next_page_token") if isinstance(data, dict) else None
+            if not next_token:
+                break
+            page_token = str(next_token)
+
+    def _fetch_batch_with_isolation(
+        self,
+        symbols: list[str],
+        start_iso: str,
+        end_iso: str,
+        result: BulkFetchResult,
+        on_bars: Callable[[list[DailyBarData]], None] | None = None,
+    ) -> None:
+        if not symbols:
+            return
+        result.batches_attempted += 1
+        try:
+            self._fetch_batch_all_pages(symbols, start_iso, end_iso, result, on_bars)
+        except MarketDataInvalidSymbolError:
+            if len(symbols) == 1:
+                result.failed_symbols.add(symbols[0])
+                return
+            mid = len(symbols) // 2
+            self._fetch_batch_with_isolation(
+                symbols[:mid], start_iso, end_iso, result, on_bars
+            )
+            self._fetch_batch_with_isolation(
+                symbols[mid:], start_iso, end_iso, result, on_bars
+            )
+
+    def fetch_bulk_daily_bars(
+        self,
+        symbols: list[str],
+        start_date: date,
+        end_date: date,
+        on_bars: Callable[[list[DailyBarData]], None] | None = None,
+    ) -> BulkFetchResult:
+        normalized = list(
+            dict.fromkeys(
+                s.strip().upper() for s in symbols if s and s.strip()
+            )
+        )
+        result = BulkFetchResult()
+        if not normalized:
+            return result
+
+        start_iso = f"{start_date.isoformat()}T00:00:00Z"
+        end_iso = self._effective_end_iso(end_date)
+
+        for idx in range(0, len(normalized), BULK_MAX_SYMBOLS_PER_BATCH):
+            batch = normalized[idx : idx + BULK_MAX_SYMBOLS_PER_BATCH]
+            try:
+                self._fetch_batch_with_isolation(
+                    batch, start_iso, end_iso, result, on_bars
+                )
+            except MarketDataRequestError as exc:
+                exc.bulk_result = result
+                raise
+
+        return result
+
+
 class HistoricalMarketDataAdapter:
     """Primary source for historical daily bars."""
 
     name = "history"
 
-    def __init__(self, api_key: str, base_url: str):
+    def __init__(
+        self,
+        api_key: str,
+        base_url: str,
+        rate_controller: SourceRateController | None = None,
+    ):
         if not api_key or not base_url:
             raise MarketDataConfigurationError(
                 "MARKET_DATA_HISTORY_API_KEY", "MARKET_DATA_HISTORY_BASE_URL"
             )
         self._key = api_key
         self.base_url = base_url
+        self._rate_controller = rate_controller
 
     def fetch_daily_bars(self, ticker: str, start_date: date, end_date: date) -> list[DailyBarData]:
         data = _get_json(
@@ -258,6 +753,7 @@ class HistoricalMarketDataAdapter:
                 "format": "json",
             },
             source=self.name,
+            rate_controller=self._rate_controller,
         )
         bars: list[DailyBarData] = []
         for row in data if isinstance(data, list) else []:
@@ -279,7 +775,12 @@ class HistoricalFallbackMarketDataAdapter:
 
     name = "history_fallback"
 
-    def __init__(self, api_key: str, base_url: str):
+    def __init__(
+        self,
+        api_key: str,
+        base_url: str,
+        rate_controller: SourceRateController | None = None,
+    ):
         if not api_key or not base_url:
             raise MarketDataConfigurationError(
                 "MARKET_DATA_HISTORY_FALLBACK_API_KEY",
@@ -287,6 +788,7 @@ class HistoricalFallbackMarketDataAdapter:
             )
         self._key = api_key
         self.base_url = base_url
+        self._rate_controller = rate_controller
 
     def fetch_daily_bars(self, ticker: str, start_date: date, end_date: date) -> list[DailyBarData]:
         data = _get_json(
@@ -297,12 +799,13 @@ class HistoricalFallbackMarketDataAdapter:
             headers={"Authorization": f"Bearer {self._key}"},
             params={"adjusted": "true", "sort": "asc", "limit": 5000},
             source=self.name,
+            rate_controller=self._rate_controller,
         )
         results = data.get("results", []) if isinstance(data, dict) else []
         bars: list[DailyBarData] = []
         for row in results:
             try:
-                bar_date = datetime.fromtimestamp(row["t"] / 1000, tz=timezone.utc).date()
+                bar_date = datetime.fromtimestamp(row["t"] / 1000, tz=MARKET_TIMEZONE).date()
                 bars.append(DailyBarData(
                     ticker=ticker.upper(), date=bar_date,
                     open=float(row["o"]), high=float(row["h"]),
@@ -313,13 +816,75 @@ class HistoricalFallbackMarketDataAdapter:
                 continue
         return sorted(bars, key=lambda b: b.date)
 
+    def fetch_grouped_daily_bars(
+        self,
+        target_date: date,
+        known_tickers: set[str],
+    ) -> list[DailyBarData]:
+        """Fetch one whole-market grouped daily response and filter to known tickers."""
+        canonical_map: dict[str, str] = {}
+        for t in known_tickers:
+            norm = t.strip().upper()
+            if not norm:
+                continue
+            canonical_map[norm] = norm
+            if "." in norm:
+                canonical_map.setdefault(norm.replace(".", "/"), norm)
+                canonical_map.setdefault(norm.replace(".", "-"), norm)
+
+        if not canonical_map:
+            return []
+
+        data = _get_json(
+            _url(
+                self.base_url,
+                f"grouped/locale/us/market/stocks/{target_date.isoformat()}",
+            ),
+            headers={"Authorization": f"Bearer {self._key}"},
+            params={"adjusted": "true"},
+            source=self.name,
+            rate_controller=self._rate_controller,
+        )
+        results = data.get("results", []) if isinstance(data, dict) else []
+        bars: list[DailyBarData] = []
+        for row in results if isinstance(results, list) else []:
+            try:
+                raw_sym = str(row.get("T") or "").strip().upper()
+                canonical = canonical_map.get(raw_sym)
+                if not canonical:
+                    continue
+                bar_date = (
+                    datetime.fromtimestamp(row["t"] / 1000, tz=MARKET_TIMEZONE).date()
+                    if row.get("t") is not None
+                    else target_date
+                )
+                bars.append(
+                    DailyBarData(
+                        ticker=canonical,
+                        date=bar_date,
+                        open=float(row["o"]),
+                        high=float(row["h"]),
+                        low=float(row["l"]),
+                        close=float(row["c"]),
+                        volume=int(row.get("v") or 0),
+                    )
+                )
+            except (KeyError, TypeError, ValueError):
+                continue
+        return bars
+
 
 class VerificationMarketDataAdapter:
     """Optional verification source for quotes and daily bars."""
 
     name = "verification"
 
-    def __init__(self, api_key: str, base_url: str):
+    def __init__(
+        self,
+        api_key: str,
+        base_url: str,
+        rate_controller: SourceRateController | None = None,
+    ):
         if not api_key or not base_url:
             raise MarketDataConfigurationError(
                 "MARKET_DATA_VERIFICATION_API_KEY",
@@ -327,13 +892,33 @@ class VerificationMarketDataAdapter:
             )
         self._key = api_key
         self.base_url = base_url
+        self._rate_controller = rate_controller
+
+    def _raise_if_rate_limit_payload(self, data: object) -> None:
+        if not isinstance(data, dict):
+            return
+        for key in ("Note", "Information", "Error Message"):
+            val = data.get(key)
+            if isinstance(val, str) and val.strip():
+                lowered = val.lower()
+                if any(
+                    marker in lowered
+                    for marker in ("rate limit", "frequency", "requests per day", "limit")
+                ):
+                    if self._rate_controller is not None:
+                        self._rate_controller.record_rate_limit(self.name)
+                    raise MarketDataRateLimitError(
+                        f"{self.name} rate limit reached (HTTP 200 payload)."
+                    )
 
     def fetch_quote(self, ticker: str) -> QuoteData:
         data = _get_json(
             _url(self.base_url),
             params={"function": "GLOBAL_QUOTE", "symbol": ticker.upper(), "apikey": self._key},
             source=self.name,
+            rate_controller=self._rate_controller,
         )
+        self._raise_if_rate_limit_payload(data)
         q = data.get("Global Quote", {}) if isinstance(data, dict) else {}
         if not q or "05. price" not in q:
             raise MarketDataRequestError(f"Verification source returned no quote for {ticker.upper()}.")
@@ -353,7 +938,9 @@ class VerificationMarketDataAdapter:
             params={"function": "TIME_SERIES_DAILY", "symbol": ticker.upper(),
                     "outputsize": "full", "apikey": self._key},
             source=self.name,
+            rate_controller=self._rate_controller,
         )
+        self._raise_if_rate_limit_payload(data)
         series = data.get("Time Series (Daily)", {}) if isinstance(data, dict) else {}
         bars: list[DailyBarData] = []
         for day_str, row in series.items():
@@ -383,6 +970,7 @@ class PrimaryMarketDataAdapter:
         base_url: str,
         auth_header: str,
         sector_field: str,
+        rate_controller: SourceRateController | None = None,
     ):
         if not all((api_key, base_url, auth_header, sector_field)):
             raise MarketDataConfigurationError(
@@ -395,6 +983,7 @@ class PrimaryMarketDataAdapter:
         self.base_url = base_url
         self._auth_header = auth_header
         self._sector_field = sector_field
+        self._rate_controller = rate_controller
 
     def _headers(self) -> dict:
         return {self._auth_header: self._key}
@@ -426,6 +1015,7 @@ class PrimaryMarketDataAdapter:
             headers=self._headers(),
             params={"symbol": ticker.upper(), "metric": "all"},
             source=self.name,
+            rate_controller=self._rate_controller,
         )
         return data.get("metric", {}) if isinstance(data, dict) else {}
 
@@ -669,17 +1259,39 @@ class LiveMarketDataAdapter(MarketDataAdapter):
     """Composite live adapter.
 
     Historical bars try the history source, its fallback, then verification.
+    Nightly bulk/grouped methods expose multi-symbol and whole-market fetches.
     Quotes try the primary source, then verification.
     """
 
     name = "market_data"
 
-    def __init__(self):
+    def __init__(self, rate_controller: SourceRateController | None = None):
         settings = get_settings()
+        self.rate_controller = rate_controller or SourceRateController(
+            circuit_breaker_threshold=settings.market_data_circuit_breaker_threshold
+        )
+        self._bulk_configured = all(
+            (
+                settings.market_data_bulk_api_key,
+                settings.market_data_bulk_api_secret,
+                settings.market_data_bulk_base_url,
+            )
+        )
+        self._bulk = (
+            BulkMarketDataAdapter(
+                settings.market_data_bulk_api_key,
+                settings.market_data_bulk_api_secret,
+                settings.market_data_bulk_base_url,
+                rate_controller=self.rate_controller,
+            )
+            if self._bulk_configured
+            else None
+        )
         self._history = (
             HistoricalMarketDataAdapter(
                 settings.market_data_history_api_key,
                 settings.market_data_history_base_url,
+                rate_controller=self.rate_controller,
             )
             if settings.market_data_history_api_key or settings.market_data_history_base_url
             else None
@@ -688,6 +1300,7 @@ class LiveMarketDataAdapter(MarketDataAdapter):
             HistoricalFallbackMarketDataAdapter(
                 settings.market_data_history_fallback_api_key,
                 settings.market_data_history_fallback_base_url,
+                rate_controller=self.rate_controller,
             )
             if settings.market_data_history_fallback_api_key
             or settings.market_data_history_fallback_base_url
@@ -699,6 +1312,7 @@ class LiveMarketDataAdapter(MarketDataAdapter):
                 settings.market_data_primary_base_url,
                 settings.market_data_primary_auth_header,
                 settings.market_data_primary_sector_field,
+                rate_controller=self.rate_controller,
             )
             if any(
                 (
@@ -714,6 +1328,7 @@ class LiveMarketDataAdapter(MarketDataAdapter):
             VerificationMarketDataAdapter(
                 settings.market_data_verification_api_key,
                 settings.market_data_verification_base_url,
+                rate_controller=self.rate_controller,
             )
             if settings.market_data_verification_api_key
             or settings.market_data_verification_base_url
@@ -721,8 +1336,45 @@ class LiveMarketDataAdapter(MarketDataAdapter):
         )
         self.last_bars_provider: str = ""
 
+    @property
+    def is_bulk_configured(self) -> bool:
+        return self._bulk_configured
+
+    def fetch_bulk_daily_bars(
+        self,
+        symbols: list[str],
+        start_date: date,
+        end_date: date,
+        on_bars: Callable[[list[DailyBarData]], None] | None = None,
+    ) -> BulkFetchResult:
+        if self._bulk is None:
+            raise MarketDataConfigurationError(
+                "MARKET_DATA_BULK_API_KEY",
+                "MARKET_DATA_BULK_API_SECRET",
+                "MARKET_DATA_BULK_BASE_URL",
+            )
+        return self._bulk.fetch_bulk_daily_bars(
+            symbols, start_date, end_date, on_bars=on_bars
+        )
+
+    def fetch_grouped_daily_bars(
+        self,
+        target_date: date,
+        known_tickers: set[str],
+    ) -> list[DailyBarData]:
+        if self._history_fallback is None:
+            raise MarketDataConfigurationError(
+                "MARKET_DATA_HISTORY_FALLBACK_API_KEY",
+                "MARKET_DATA_HISTORY_FALLBACK_BASE_URL",
+            )
+        return self._history_fallback.fetch_grouped_daily_bars(target_date, known_tickers)
+
     def fetch_daily_bars(self, ticker: str, start_date: date, end_date: date) -> list[DailyBarData]:
         errors: list[str] = []
+        rate_limit_count = 0
+        rejected_count = 0
+        unavailable_count = 0
+        active_source_count = 0
         merged: dict[tuple[str, date], DailyBarData] = {}
         contributed_sources: dict[str, str] = {}
         configured_sources = (
@@ -733,9 +1385,33 @@ class LiveMarketDataAdapter(MarketDataAdapter):
         for neutral_name, adapter in configured_sources:
             if adapter is None:
                 continue
+            active_source_count += 1
+            if self.rate_controller.is_open(neutral_name):
+                rate_limit_count += 1
+                errors.append(f"{neutral_name}: circuit breaker open")
+                continue
+            if self.rate_controller.is_rejected(neutral_name):
+                rejected_count += 1
+                errors.append(f"{neutral_name}: rejected earlier in this run")
+                continue
+            if self.rate_controller.is_unavailable(neutral_name):
+                unavailable_count += 1
+                errors.append(f"{neutral_name}: unavailable for this run")
+                continue
             try:
                 bars = adapter.fetch_daily_bars(ticker, start_date, end_date)
+            except MarketDataRateLimitError as exc:
+                rate_limit_count += 1
+                errors.append(f"{neutral_name}: {exc}")
+                continue
+            except MarketDataForbiddenError as exc:
+                self.rate_controller.mark_rejected(neutral_name)
+                rejected_count += 1
+                errors.append(f"{neutral_name}: {exc}")
+                continue
             except MarketDataRequestError as exc:
+                if self.rate_controller.is_unavailable(neutral_name):
+                    unavailable_count += 1
                 errors.append(f"{neutral_name}: {exc}")
                 continue
 
@@ -769,6 +1445,13 @@ class LiveMarketDataAdapter(MarketDataAdapter):
             )
             return result
         if errors:
+            if active_source_count > 0 and rate_limit_count == active_source_count:
+                raise MarketDataRateLimitError("; ".join(errors))
+            if active_source_count > 0 and (
+                rate_limit_count + rejected_count + unavailable_count
+                == active_source_count
+            ):
+                raise MarketDataSourcesUnavailableError("; ".join(errors))
             raise MarketDataRequestError("; ".join(errors))
         self.last_bars_provider = ""
         return []
@@ -797,6 +1480,13 @@ class LiveMarketDataAdapter(MarketDataAdapter):
                 "MARKET_DATA_PRIMARY_API_KEY", "MARKET_DATA_PRIMARY_BASE_URL"
             )
         return self._primary.fetch_company_profile(ticker)
+
+    def fetch_fundamentals(self, ticker: str) -> FundamentalsData:
+        if self._primary is None:
+            raise MarketDataConfigurationError(
+                "MARKET_DATA_PRIMARY_API_KEY", "MARKET_DATA_PRIMARY_BASE_URL"
+            )
+        return self._primary.fetch_fundamentals(ticker)
 
     def fetch_company_profile_and_fundamentals(
         self, ticker: str

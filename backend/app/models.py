@@ -132,6 +132,7 @@ class StockProfile(Base):
     exchange: Mapped[str] = mapped_column(String(120), nullable=False, default="")
     currency: Mapped[str] = mapped_column(String(16), nullable=False, default="")
     web_url: Mapped[str] = mapped_column(String(300), nullable=False, default="")
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="true")
 
 
 class StockFundamentals(Base):

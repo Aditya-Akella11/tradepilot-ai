@@ -50,6 +50,11 @@ def health():
         "status": "ok",
         "service": settings.app_name,
         "market_data_sources": {
+            "bulk": bool(
+                settings.market_data_bulk_api_key
+                and settings.market_data_bulk_api_secret
+                and settings.market_data_bulk_base_url
+            ),
             "primary": bool(
                 settings.market_data_primary_api_key
                 and settings.market_data_primary_base_url
