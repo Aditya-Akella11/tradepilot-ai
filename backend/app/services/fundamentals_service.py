@@ -284,6 +284,12 @@ def compute_fundamentals(
         score, _ = metric_percentile("cash_conversion", cash_conversion)
         if score is not None:
             cash_scores.append((score, 0.30))
+    if row.free_cash_flow_margin is not None:
+        score, _ = metric_percentile(
+            "free_cash_flow_margin", row.free_cash_flow_margin
+        )
+        if score is not None:
+            cash_scores.append((score, 0.30))
     cash = (
         sum(score * weight for score, weight in cash_scores)
         / sum(weight for _score, weight in cash_scores)
@@ -322,8 +328,9 @@ def compute_fundamentals(
         else None
     )
     category_count = sum(category_scores.get(n) is not None for n, _w in quality_weights)
-    quality_metric_count = len(available_quality)
-    insufficient_quality = quality_metric_count < 4 or category_count < 3
+    # Score quality when at least three of four categories are available;
+    # missing categories are excluded and weights renormalized.
+    insufficient_quality = category_count < 3
     quality_score_out = None if insufficient_quality else quality_score
     quality_label = "Insufficient data" if insufficient_quality else label_for(quality_score_out, QUALITY_LABELS)
 
@@ -409,7 +416,7 @@ def compute_fundamentals(
     if not technical_signal:
         combined_title = "Missing fundamentals" if row is None else "Mixed picture"
     elif quality_score_out is None or valuation_score_out is None:
-        combined_title = "Not enough fundamental data"
+        combined_title = "Quality data incomplete"
     elif quality_label == "Strong" and valuation_label.startswith("Attractive") and technical_signal == "BUY":
         combined_title = "Quality and trend are aligned"
     elif quality_label == "Strong" and technical_signal == "SELL":

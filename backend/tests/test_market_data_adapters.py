@@ -865,3 +865,16 @@ def test_partial_bulk_credentials_are_not_reported_as_configured(monkeypatch):
 
     assert adapter._bulk is None
     assert adapter.is_bulk_configured is False
+
+
+def test_primary_fundamentals_derives_fcf_per_share_when_provider_omits_it():
+    adapter = market_data.PrimaryMarketDataAdapter(
+        "test-key", "https://primary.example/root", "X-Test-Token", "sector"
+    )
+    fundamentals = adapter._map_fundamentals("ABC", {
+        "freeCashFlowTTM": 120,
+        "sharesOutstanding": 25,
+        "netIncomePerShareTTM": 6,
+    })
+    assert fundamentals.free_cash_flow_per_share == pytest.approx(4.8)
+    assert fundamentals.cash_conversion == pytest.approx(0.8)

@@ -1080,7 +1080,14 @@ class PrimaryMarketDataAdapter:
         operating_cash_flow = first("operatingCashFlowTTM", "operatingCashFlowAnnual")
         free_cash_flow = first("freeCashFlowTTM", "freeCashFlowAnnual")
         revenue = first("revenueTTM", "totalRevenueTTM")
-        fcf_per_share = first("fcfPerShareTTM", "freeCashFlowPerShareTTM")
+        fcf_per_share = first(
+            "fcfPerShareTTM", "freeCashFlowPerShareTTM",
+            "fcfPerShareAnnual", "freeCashFlowPerShareAnnual",
+        )
+        shares_outstanding = first("sharesOutstanding", "shareOutstanding")
+        if fcf_per_share is None and free_cash_flow is not None and shares_outstanding not in (None, 0):
+            # Provider reports FCF and shares outstanding in millions, so units cancel.
+            fcf_per_share = free_cash_flow / shares_outstanding
         net_income_per_share = first("netIncomePerShareTTM", "epsBasicExclExtraItemsTTM")
         total_debt = first("totalDebt", "totalDebtAnnual", "totalDebtMRQ")
         cash = first("cash", "cashAndShortTermInvestments", "cashEquivalents")
@@ -1154,7 +1161,7 @@ class PrimaryMarketDataAdapter:
             book_value_per_share=first("bookValuePerShareAnnual", "bookValuePerShareQuarterly"),
             cash_per_share=first("cashPerShareAnnual", "cashPerShareQuarterly"),
             enterprise_value=first("enterpriseValue", "enterpriseValueMRQ"),
-            shares_outstanding=first("sharesOutstanding", "shareOutstanding"),
+            shares_outstanding=shares_outstanding,
             beta=first("beta"),
         )
 

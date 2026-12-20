@@ -170,3 +170,24 @@ def test_unknown_scoped_ticker_is_reported_as_failure(
     assert refresh_fundamentals.main(["--ticker", "MISSING"]) != 0
     assert adapter.calls == []
     assert "unknown ticker=MISSING" in capsys.readouterr().out
+
+
+def test_auth_rejection_stops_immediately(fundamentals_db, monkeypatch, capsys):
+    with fundamentals_db() as db:
+        for ticker in ("AAA", "BBB", "CCC"):
+            add_profile(db, ticker)
+    adapter = FakeAdapter({"AAA": MarketDataRequestError("primary request was rejected (HTTP 401).")})
+    monkeypatch.setattr(refresh_fundamentals, "get_market_data_adapter", lambda: adapter)
+    assert refresh_fundamentals.main([]) == 3
+    assert adapter.calls == ["AAA"]
+    assert "auth_stopped=True" in capsys.readouterr().out
+
+
+def test_unsupported_ticker_warns_without_failing_full_refresh(fundamentals_db, monkeypatch, capsys):
+    with fundamentals_db() as db:
+        add_profile(db, "AAA")
+        add_profile(db, "BBB")
+    adapter = FakeAdapter({"AAA": FundamentalsData(ticker="AAA")})
+    monkeypatch.setattr(refresh_fundamentals, "get_market_data_adapter", lambda: adapter)
+    assert refresh_fundamentals.main([]) == 0
+    assert "treating as unsupported" in capsys.readouterr().out
