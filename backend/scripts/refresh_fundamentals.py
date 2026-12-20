@@ -132,6 +132,7 @@ def main(argv: list[str] | None = None) -> int:
 
     refreshed = skipped_fresh = missing_metrics = failed = rate_limited = 0
     stopped = False
+    auth_stopped = False
 
     with SessionLocal() as db:
         before = _coverage(db, cutoff)
@@ -161,7 +162,9 @@ def main(argv: list[str] | None = None) -> int:
         skipped_fresh = 0 if args.force else scoped_coverage["fresh"]
 
         adapter = get_market_data_adapter()
-        for ticker in tickers:
+        for index, ticker in enumerate(tickers, start=1):
+            if index == 1 or index % 25 == 0 or index == len(tickers):
+                print(f"Fundamentals progress: {index}/{len(tickers)} ticker={ticker}", flush=True)
             try:
                 fetch_fundamentals = getattr(adapter, "fetch_fundamentals", None)
                 if fetch_fundamentals is None:
@@ -193,6 +196,10 @@ def main(argv: list[str] | None = None) -> int:
                 _log_fetch(db, ticker, "failure", detail)
                 failed += 1
                 print(f"{ticker}: failed - {detail}")
+                if "HTTP 401" in detail or "HTTP 403" in detail:
+                    auth_stopped = True
+                    print("Stopping: primary source rejected credentials/configuration; fix secrets and rerun.")
+                    break
 
         after = _coverage(db, cutoff)
         scoped_after = (
@@ -209,7 +216,7 @@ def main(argv: list[str] | None = None) -> int:
             "Fundamentals outcomes: "
             f"refreshed={refreshed}, skipped_fresh={skipped_fresh}, "
             f"missing_metrics={missing_metrics}, failed={failed}, "
-            f"rate_limited={rate_limited}, stopped={stopped}"
+            f"rate_limited={rate_limited}, stopped={stopped}, auth_stopped={auth_stopped}"
         )
         print(
             "Fundamentals coverage after: "
@@ -222,19 +229,23 @@ def main(argv: list[str] | None = None) -> int:
         if stopped:
             print("Stopped cleanly after a clear rate-limit response; rerun later to resume.")
             return 2
+        if auth_stopped:
+            return 3
         if (ticker_filter or args.limit is not None) and remaining:
             print(
                 "Scoped run completed; global database coverage still has "
                 f"{remaining} missing or stale row(s). Rerun to continue."
             )
-        if not ticker_exists or failed or missing_metrics:
+        if missing_metrics and not failed:
+            print(f"Warning: {missing_metrics} ticker(s) returned no usable fundamentals; treating as unsupported, not a workflow failure.")
+        if not ticker_exists or failed:
             return 1
         if ticker_filter:
             assert scoped_after is not None
             return 1 if scoped_after["missing"] + scoped_after["stale"] else 0
         if args.limit is not None:
             return 0
-        return 1 if remaining else 0
+        return 1 if remaining > missing_metrics else 0
 
 
 if __name__ == "__main__":
